@@ -22,7 +22,9 @@ type Node struct {
 
 func NewNode(name string, nodeType NodeType) *Node {
 	return &Node{
-		Name: name, Type: nodeType, interfaces: make(map[string]*Interface),
+		Name: name, 
+		Type: nodeType, 
+		interfaces: make(map[string]*Interface),
 	}
 }
 
