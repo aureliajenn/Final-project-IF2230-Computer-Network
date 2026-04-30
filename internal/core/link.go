@@ -8,7 +8,7 @@ import (
 type Link struct {
 	EndpointA *Interface
 	EndpointB *Interface
-	DelayMs int
+	DelayMs   int
 }
 
 func NewLink(ifaceA, ifaceB *Interface, delayMs int) (*Link, error) {
@@ -28,7 +28,7 @@ func NewLink(ifaceA, ifaceB *Interface, delayMs int) (*Link, error) {
 	l := &Link{
 		EndpointA: ifaceA,
 		EndpointB: ifaceB,
-		DelayMs: delayMs,
+		DelayMs:   delayMs,
 	}
 	ifaceA.setLink(l)
 	ifaceB.setLink(l)
@@ -42,17 +42,19 @@ func (l *Link) Transmit(senderIface *Interface, data []byte) error {
 		receiver = l.EndpointB
 	case l.EndpointB:
 		receiver = l.EndpointA
-	default: 
+	default:
 		return fmt.Errorf("interface %s is not an endpoint of this link", senderIface.FullName())
-	}
-
-	if l.DelayMs > 0 {
-		time.Sleep(time.Duration(l.DelayMs)*time.Millisecond)
 	}
 
 	buf := make([]byte, len(data))
 	copy(buf, data)
-	receiver.Receive(buf)
+
+	go func() {
+		if l.DelayMs > 0 {
+			time.Sleep(time.Duration(l.DelayMs) * time.Millisecond)
+		}
+		receiver.Receive(buf)
+	}()
 	return nil
 }
 
@@ -65,4 +67,12 @@ func (l *Link) Disconnect() {
 	}
 	l.EndpointA = nil
 	l.EndpointB = nil
+}
+
+func (l *Link) String() string {
+	if l.EndpointA == nil || l.EndpointB == nil {
+		return "<disconnected link>"
+	}
+	return fmt.Sprintf("%s <--[%dms]--> %s",
+		l.EndpointA.FullName(), l.DelayMs, l.EndpointB.FullName())
 }
