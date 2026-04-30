@@ -9,7 +9,6 @@ import (
 	"magi-system/internal/core"
 )
 
-
 type TopologyFile struct {
 	Hosts []HostConfig `json:"hosts"`
 	Switches []SwitchConfig `json:"switches"`
@@ -21,12 +20,14 @@ type HostConfig struct {
 	Name string `json:"name"`
 	IPAddress string `json:"ip_address,omitempty"`
 	DefaultGateway string `json:"default_gateway,omitempty"`
+	Interfaces []IfaceConfig `json:"interfaces,omitempty"`
 }
 
 type SwitchConfig struct {
 	Name string `json:"name"`
 	NumPorts int `json:"num_ports,omitempty"`
 	VLANs []VLANConfig `json:"vlans,omitempty"`
+	Interfaces []IfaceConfig `json:"interfaces,omitempty"`
 }
 
 type VLANConfig struct {
@@ -44,12 +45,18 @@ type RouterConfig struct {
 type RouterIfaceCfg struct {
 	Port int `json:"port"`
 	IPAddress string `json:"ip_address,omitempty"`
+	MAC string `json:"mac,omitempty"`
 }
 
 type RoutingEntryCfg struct {
 	Destination string `json:"destination"`
 	NextHop string `json:"next_hop"`
 	Interface int `json:"interface"`
+}
+
+type IfaceConfig struct {
+	Name string `json:"name"`
+	MAC string `json:"mac"`
 }
 
 type LinkConfig struct {
@@ -109,7 +116,9 @@ func (t *Topology) Nodes() []*core.Node {
 	return out
 }
 
-func (t *Topology) NodeCount() int { return len(t.nodes) }
+func (t *Topology) NodeCount() int { 
+	return len(t.nodes) 
+}
 
 
 func (t *Topology) Connect(endpointA, endpointB string, delayMs int) (*core.Link, error) {
@@ -153,7 +162,7 @@ func (t *Topology) Disconnect(endpointA, endpointB string) error {
 func (t *Topology) Links() []*core.Link { return t.links }
 
 func (t *Topology) removeLink(target *core.Link) {
-	filtered := t.links[:0]
+	filtered := make([]*core.Link, 0, len(t.links))
 	for _, l := range t.links {
 		if l != target {
 			filtered = append(filtered, l)
@@ -179,7 +188,7 @@ func (t *Topology) resolveInterface(endpoint string) (*core.Interface, error) {
 }
 
 func (t *Topology) resolveOrCreateInterface(endpoint string) (*core.Interface, error) {
-	nodeName, portName, err := parseEndpoint(endpoint)
+	nodeName, portName, autoPort, err := parseEndpointWithAuto(endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +196,13 @@ func (t *Topology) resolveOrCreateInterface(endpoint string) (*core.Interface, e
 	if n == nil {
 		return nil, fmt.Errorf("node '%s' not found", nodeName)
 	}
-	if iface := n.GetInterface(portName); iface != nil {
-		return iface, nil
+
+	if autoPort {
+		portName = n.NextPortName()
+	} else {
+		if iface := n.GetInterface(portName); iface != nil {
+			return iface, nil
+		}
 	}
 	return n.AddInterface(portName)
 }
@@ -197,6 +211,9 @@ func parseEndpoint(endpoint string) (nodeName, portName string, err error) {
 	parts := strings.SplitN(endpoint, ":", 2)
 	switch len(parts) {
 	case 1:
+		if parts[0] == "" {
+			return "", "", fmt.Errorf("invalid endpoint '%s'", endpoint)
+		}
 		return parts[0], "1", nil
 	case 2:
 		if parts[0] == "" || parts[1] == "" {
@@ -207,18 +224,59 @@ func parseEndpoint(endpoint string) (nodeName, portName string, err error) {
 	return "", "", fmt.Errorf("invalid endpoint '%s'", endpoint)
 }
 
+func parseEndpointWithAuto(endpoint string) (nodeName, portName string, autoPort bool, err error) {
+	parts := strings.SplitN(endpoint, ":", 2)
+	switch len(parts) {
+	case 1:
+		if parts[0] == "" {
+			return "", "", false, fmt.Errorf("invalid endpoint '%s'", endpoint)
+		}
+		return parts[0], "", true, nil
+	case 2:
+		if parts[0] == "" || parts[1] == "" {
+			return "", "", false, fmt.Errorf("invalid endpoint '%s'", endpoint)
+		}
+		return parts[0], parts[1], false, nil
+	}
+	return "", "", false, fmt.Errorf("invalid endpoint '%s'", endpoint)
+}
+
+
 func (t *Topology) Save(path string) error {
 	tf := &TopologyFile{}
+
 	for _, n := range t.Nodes() {
+		ifaces := ifaceConfigs(n)
+
 		switch n.Type {
 		case core.NodeTypeHost:
-			tf.Hosts = append(tf.Hosts, HostConfig{Name: n.Name})
+			tf.Hosts = append(tf.Hosts, HostConfig{
+				Name:       n.Name,
+				Interfaces: ifaces,
+			})
 		case core.NodeTypeSwitch:
-			tf.Switches = append(tf.Switches, SwitchConfig{Name: n.Name})
+			tf.Switches = append(tf.Switches, SwitchConfig{
+				Name:       n.Name,
+				Interfaces: ifaces,
+			})
 		case core.NodeTypeRouter:
-			tf.Routers = append(tf.Routers, RouterConfig{Name: n.Name})
+
+			var rifaces []RouterIfaceCfg
+			for _, iface := range n.Interfaces() {
+				portNum := 0
+				fmt.Sscanf(iface.Name, "%d", &portNum)
+				rifaces = append(rifaces, RouterIfaceCfg{
+					Port: portNum,
+					MAC:  iface.MAC,
+				})
+			}
+			tf.Routers = append(tf.Routers, RouterConfig{
+				Name:       n.Name,
+				Interfaces: rifaces,
+			})
 		}
 	}
+
 	for _, link := range t.links {
 		if link.EndpointA == nil || link.EndpointB == nil {
 			continue
@@ -228,6 +286,7 @@ func (t *Topology) Save(path string) error {
 			Delay:     link.DelayMs,
 		})
 	}
+
 	data, err := json.MarshalIndent(tf, "", "  ")
 	if err != nil {
 		return fmt.Errorf("serialise topology: %w", err)
@@ -249,21 +308,35 @@ func (t *Topology) Load(path string) error {
 	t.links = nil
 
 	for _, cfg := range tf.Hosts {
-		if err := t.AddNode(core.NewNode(cfg.Name, core.NodeTypeHost)); err != nil {
+		n := core.NewNode(cfg.Name, core.NodeTypeHost)
+		for _, ic := range cfg.Interfaces {
+			n.AddInterfaceWithMAC(ic.Name, ic.MAC)
+		}
+		if err := t.AddNode(n); err != nil {
 			return err
 		}
 	}
+
 	for _, cfg := range tf.Switches {
-		if err := t.AddNode(core.NewNode(cfg.Name, core.NodeTypeSwitch)); err != nil {
+		n := core.NewNode(cfg.Name, core.NodeTypeSwitch)
+		for _, ic := range cfg.Interfaces {
+			n.AddInterfaceWithMAC(ic.Name, ic.MAC)
+		}
+		if err := t.AddNode(n); err != nil {
 			return err
 		}
 	}
+
 	for _, cfg := range tf.Routers {
 		n := core.NewNode(cfg.Name, core.NodeTypeRouter)
 		for _, ifcfg := range cfg.Interfaces {
 			portName := fmt.Sprintf("%d", ifcfg.Port)
-			if _, err := n.AddInterface(portName); err != nil {
-				return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
+			if ifcfg.MAC != "" {
+				n.AddInterfaceWithMAC(portName, ifcfg.MAC)
+			} else {
+				if _, err := n.AddInterface(portName); err != nil {
+					return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
+				}
 			}
 		}
 		if err := t.AddNode(n); err != nil {
@@ -271,11 +344,34 @@ func (t *Topology) Load(path string) error {
 		}
 	}
 	for i, lcfg := range tf.Links {
-		if _, err := t.Connect(lcfg.Endpoints[0], lcfg.Endpoints[1], lcfg.Delay); err != nil {
+		ifaceA, err := t.resolveOrCreateInterface(lcfg.Endpoints[0])
+		if err != nil {
+			return fmt.Errorf("link[%d] endpoint A: %w", i, err)
+		}
+		ifaceB, err := t.resolveOrCreateInterface(lcfg.Endpoints[1])
+		if err != nil {
+			return fmt.Errorf("link[%d] endpoint B: %w", i, err)
+		}
+		link, err := core.NewLink(ifaceA, ifaceB, lcfg.Delay)
+		if err != nil {
 			return fmt.Errorf("link[%d]: %w", i, err)
 		}
+		t.links = append(t.links, link)
 	}
 	return nil
+}
+
+
+func ifaceConfigs(n *core.Node) []IfaceConfig {
+	ifaces := n.Interfaces()
+	if len(ifaces) == 0 {
+		return nil
+	}
+	out := make([]IfaceConfig, len(ifaces))
+	for i, iface := range ifaces {
+		out[i] = IfaceConfig{Name: iface.Name, MAC: iface.MAC}
+	}
+	return out
 }
 
 func sortStrings(ss []string) {
