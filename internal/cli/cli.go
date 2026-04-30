@@ -1,0 +1,308 @@
+package cli
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+
+	"magi-system/internal/config"
+	"magi-system/internal/core"
+)
+
+type CLI struct {
+	topology *config.Topology
+	reader   *bufio.Reader
+}
+
+func New(topo *config.Topology) *CLI {
+	return &CLI{
+		topology: topo,
+		reader:   bufio.NewReader(os.Stdin),
+	}
+}
+
+func (c *CLI) Run() {
+	fmt.Println("          GOUGU PACKET TRACER             ")
+	fmt.Println("   MAGI SYSTEM — OSI Layer Simulator      ")
+	fmt.Println("Type 'help' for a list of commands.")
+
+	for {
+		fmt.Print("Magi> ")
+		line, err := c.reader.ReadString('\n')
+		if err != nil {
+			fmt.Println("\n[MAGI] Shutting down. Goodbye.")
+			return
+		}
+
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		if done := c.dispatch(line); done {
+			fmt.Println("[MAGI] Shutting down. Goodbye.")
+			return
+		}
+	}
+}
+
+func (c *CLI) dispatch(line string) bool {
+	tokens := fields(line)
+	if len(tokens) == 0 {
+		return false
+	}
+
+	cmd := strings.ToLower(tokens[0])
+	args := tokens[1:]
+
+	switch cmd {
+	case "exit", "quit":
+		return true
+
+	case "help":
+		c.cmdHelp()
+
+	case "create":
+		c.cmdCreate(args)
+
+	case "link":
+		c.cmdLink(args)
+
+	case "unlink":
+		c.cmdUnlink(args)
+
+	case "topology":
+		c.cmdTopology()
+
+	case "show":
+		c.cmdShow(args)
+
+	case "save":
+		c.cmdSave(args)
+
+	case "load":
+		c.cmdLoad(args)
+
+	default:
+		fmt.Printf("[ERROR] Unknown command: '%s'. Type 'help' for usage.\n", cmd)
+	}
+	return false
+}
+
+
+func (c *CLI) cmdHelp() {
+	fmt.Print(`
+Available commands:
+  create host   <name>              Create a new host node
+  create switch <name>              Create a new switch node
+  create router <name>              Create a new router node
+
+  link   <node1>[:<port>] <node2>[:<port>] [delay_ms]
+                                    Connect two node interfaces with a cable.
+                                    Omitting :<port> auto-assigns the next free port.
+  unlink <node1>:<port> <node2>:<port>
+                                    Disconnect the cable between two interfaces
+
+  topology                          Print a summary of the current topology
+  show   <node>                     Print detailed information about one node
+
+  save   [filename]                 Save topology to JSON (default: topology.json)
+  load   [filename]                 Load topology from JSON (default: topology.json)
+
+  help                              Show this message
+  exit / quit                       Quit the simulator
+
+`)
+}
+
+// handles create <host|switch|router> <name>
+func (c *CLI) cmdCreate(args []string) {
+	if len(args) < 2 {
+		fmt.Println("[ERROR] Usage: create <host|switch|router> <name>")
+		return
+	}
+	kind := strings.ToLower(args[0])
+	name := args[1]
+
+	var nodeType core.NodeType
+	switch kind {
+	case "host":
+		nodeType = core.NodeTypeHost
+	case "switch":
+		nodeType = core.NodeTypeSwitch
+	case "router":
+		nodeType = core.NodeTypeRouter
+	default:
+		fmt.Printf("[ERROR] Unknown device type '%s'. Use: host, switch, router.\n", kind)
+		return
+	}
+
+	n := core.NewNode(name, nodeType)
+	if err := c.topology.AddNode(n); err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Created %s '%s'.\n", kind, name)
+}
+
+// handles link <ep1> <ep2> [delay_ms]
+func (c *CLI) cmdLink(args []string) {
+	if len(args) < 2 {
+		fmt.Println("[ERROR] Usage: link <node1>[:<port>] <node2>[:<port>] [delay_ms]")
+		return
+	}
+	ep1, ep2 := args[0], args[1]
+	delay := 0
+	if len(args) >= 3 {
+		if _, err := fmt.Sscanf(args[2], "%d", &delay); err != nil || delay < 0 {
+			fmt.Printf("[ERROR] Invalid delay '%s'. Must be a non-negative integer (ms).\n", args[2])
+			return
+		}
+	}
+
+	link, err := c.topology.Connect(ep1, ep2, delay)
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Linked: %s\n", link.String())
+}
+
+// handles unlink <ep1> <ep2>
+func (c *CLI) cmdUnlink(args []string) {
+	if len(args) < 2 {
+		fmt.Println("[ERROR] Usage: unlink <node1>:<port> <node2>:<port>")
+		return
+	}
+	if err := c.topology.Disconnect(args[0], args[1]); err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Unlinked %s <-> %s.\n", args[0], args[1])
+}
+
+// prints a summary of all nodes and links.
+func (c *CLI) cmdTopology() {
+	nodes := c.topology.Nodes()
+	links := c.topology.Links()
+
+	if len(nodes) == 0 {
+		fmt.Println("[TOPOLOGY] No nodes in simulation.")
+		return
+	}
+
+	fmt.Printf("\n── Topology: %d node(s), %d link(s) ──\n\n", len(nodes), len(links))
+
+	fmt.Println("Nodes:")
+	for _, n := range nodes {
+		ifaces := n.Interfaces()
+		fmt.Printf("  [%s] %s  (%d interface(s))\n",
+			strings.ToUpper(string(n.Type)), n.Name, len(ifaces))
+		for _, iface := range ifaces {
+			connStatus := "unplugged"
+			if iface.IsConnected() {
+				link := iface.GetLink()
+				other := link.EndpointA
+				if other == iface {
+					other = link.EndpointB
+				}
+				connStatus = fmt.Sprintf("connected to %s  [%dms]",
+					other.FullName(), link.DelayMs)
+			}
+			fmt.Printf("      port %-4s  MAC: %s  — %s\n",
+				iface.Name, iface.MAC, connStatus)
+		}
+	}
+
+	if len(links) > 0 {
+		fmt.Println("\nLinks:")
+		for _, l := range links {
+			fmt.Printf("  %s\n", l.String())
+		}
+	}
+	fmt.Println()
+}
+
+// prints detailed information about a single node.
+func (c *CLI) cmdShow(args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: show <node>")
+		return
+	}
+	name := args[0]
+	n := c.topology.GetNode(name)
+	if n == nil {
+		fmt.Printf("[ERROR] Node '%s' not found.\n", name)
+		return
+	}
+
+	ifaces := n.Interfaces()
+	fmt.Printf("\n── Node: %s  [%s] ──\n", n.Name, strings.ToUpper(string(n.Type)))
+	fmt.Printf("  Interfaces: %d\n", len(ifaces))
+	for _, iface := range ifaces {
+		connStatus := "unplugged"
+		if iface.IsConnected() {
+			link := iface.GetLink()
+			other := link.EndpointA
+			if other == iface {
+				other = link.EndpointB
+			}
+			connStatus = fmt.Sprintf("→ %s  (delay %dms)", other.FullName(), link.DelayMs)
+		}
+		fmt.Printf("    port %-4s  MAC: %s  %s\n", iface.Name, iface.MAC, connStatus)
+	}
+	fmt.Println()
+}
+
+// handles save [filename]
+func (c *CLI) cmdSave(args []string) {
+	path := "topology.json"
+	if len(args) > 0 {
+		path = args[0]
+	}
+	if err := c.topology.Save(path); err != nil {
+		fmt.Printf("[ERROR] Save failed: %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Topology saved to '%s'.\n", path)
+}
+
+//handles load [filename]
+func (c *CLI) cmdLoad(args []string) {
+	path := "topology.json"
+	if len(args) > 0 {
+		path = args[0]
+	}
+	if err := c.topology.Load(path); err != nil {
+		fmt.Printf("[ERROR] Load failed: %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Topology loaded from '%s' (%d nodes, %d links).\n",
+		path, c.topology.NodeCount(), len(c.topology.Links()))
+}
+
+// fields splits a command line into tokens, respecting double-quoted strings
+func fields(s string) []string {
+	var tokens []string
+	var current strings.Builder
+	inQuote := false
+
+	for _, r := range s {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+		case r == ' ' && !inQuote:
+			if current.Len() > 0 {
+				tokens = append(tokens, current.String())
+				current.Reset()
+			}
+		default:
+			current.WriteRune(r)
+		}
+	}
+	if current.Len() > 0 {
+		tokens = append(tokens, current.String())
+	}
+	return tokens
+}
