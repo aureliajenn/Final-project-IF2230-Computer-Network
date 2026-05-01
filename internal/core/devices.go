@@ -2,24 +2,56 @@ package core
 
 type Host struct {
 	*Node
+	IPAddress string
+	DefaultGateway string
 }
 
 func NewHost(name string) *Host {
-	return &Host{Node: NewNode(name, NodeTypeHost)}
+	h := &Host{Node: NewNode(name, NodeTypeHost)}
+	h.Node.Device = h
+	return h
+}
+
+type VLAN struct {
+	Port   int
+	Mode   string
+	VLANID int
 }
 
 type Switch struct {
 	*Node
+	NumPorts int
+	VLANs    []VLAN
 }
 
 func NewSwitch(name string) *Switch {
-	return &Switch{Node: NewNode(name, NodeTypeSwitch)}
+	s := &Switch{Node: NewNode(name, NodeTypeSwitch)}
+	s.Node.Device = s
+	return s
+}
+
+type Route struct {
+	Destination string
+	NextHop string
+	Interface int
+}
+
+type RouterIfaceConfig struct {
+	Port int
+	IPAddress string
 }
 
 type Router struct {
 	*Node
+	RouterInterfaces map[int]RouterIfaceConfig
+	RoutingTable []Route
 }
 
 func NewRouter(name string) *Router {
-	return &Router{Node: NewNode(name, NodeTypeRouter)}
+	r := &Router{
+		Node: NewNode(name, NodeTypeRouter),
+		RouterInterfaces: make(map[int]RouterIfaceConfig),
+	}
+	r.Node.Device = r
+	return r
 }

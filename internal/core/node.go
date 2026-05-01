@@ -18,6 +18,7 @@ type Node struct {
 	Name string
 	Type NodeType
 	interfaces map[string]*Interface
+	Device interface{}
 }
 
 func NewNode(name string, nodeType NodeType) *Node {
