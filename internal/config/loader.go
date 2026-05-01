@@ -250,30 +250,44 @@ func (t *Topology) Save(path string) error {
 
 		switch n.Type {
 		case core.NodeTypeHost:
-			tf.Hosts = append(tf.Hosts, HostConfig{
-				Name:       n.Name,
-				Interfaces: ifaces,
-			})
-		case core.NodeTypeSwitch:
-			tf.Switches = append(tf.Switches, SwitchConfig{
-				Name:       n.Name,
-				Interfaces: ifaces,
-			})
-		case core.NodeTypeRouter:
-
-			var rifaces []RouterIfaceCfg
-			for _, iface := range n.Interfaces() {
-				portNum := 0
-				fmt.Sscanf(iface.Name, "%d", &portNum)
-				rifaces = append(rifaces, RouterIfaceCfg{
-					Port: portNum,
-					MAC:  iface.MAC,
-				})
+			hc := HostConfig{Name: n.Name, Interfaces: ifaces}
+			if h, ok := n.Device.(*core.Host); ok {
+				hc.IPAddress = h.IPAddress
+				hc.DefaultGateway = h.DefaultGateway
 			}
-			tf.Routers = append(tf.Routers, RouterConfig{
-				Name:       n.Name,
-				Interfaces: rifaces,
-			})
+			tf.Hosts = append(tf.Hosts, hc)
+
+		case core.NodeTypeSwitch:
+			sc := SwitchConfig{Name: n.Name, Interfaces: ifaces}
+			if s, ok := n.Device.(*core.Switch); ok {
+				sc.NumPorts = s.NumPorts
+				for _, v := range s.VLANs {
+					sc.VLANs = append(sc.VLANs, VLANConfig{Port: v.Port, Mode: v.Mode, VLANID: v.VLANID})
+				}
+			}
+			tf.Switches = append(tf.Switches, sc)
+
+		case core.NodeTypeRouter:
+			rc := RouterConfig{Name: n.Name}
+			if r, ok := n.Device.(*core.Router); ok {
+				for _, iface := range n.Interfaces() {
+					portNum := 0
+					fmt.Sscanf(iface.Name, "%d", &portNum)
+					ri := RouterIfaceCfg{Port: portNum, MAC: iface.MAC}
+					if conf, exists := r.RouterInterfaces[portNum]; exists {
+						ri.IPAddress = conf.IPAddress
+					}
+					rc.Interfaces = append(rc.Interfaces, ri)
+				}
+				for _, rt := range r.RoutingTable {
+					rc.RoutingTable = append(rc.RoutingTable, RoutingEntryCfg{
+						Destination: rt.Destination,
+						NextHop: rt.NextHop,
+						Interface: rt.Interface,
+					})
+				}
+			}
+			tf.Routers = append(tf.Routers, rc)
 		}
 	}
 
@@ -308,41 +322,59 @@ func (t *Topology) Load(path string) error {
 	t.links = nil
 
 	for _, cfg := range tf.Hosts {
-		n := core.NewNode(cfg.Name, core.NodeTypeHost)
+		h := core.NewHost(cfg.Name)
+		h.IPAddress = cfg.IPAddress
+		h.DefaultGateway = cfg.DefaultGateway
 		for _, ic := range cfg.Interfaces {
-			n.AddInterfaceWithMAC(ic.Name, ic.MAC)
+			h.AddInterfaceWithMAC(ic.Name, ic.MAC)
 		}
-		if err := t.AddNode(n); err != nil {
+		if err := t.AddNode(h.Node); err != nil {
 			return err
 		}
 	}
 
 	for _, cfg := range tf.Switches {
-		n := core.NewNode(cfg.Name, core.NodeTypeSwitch)
-		for _, ic := range cfg.Interfaces {
-			n.AddInterfaceWithMAC(ic.Name, ic.MAC)
+		s := core.NewSwitch(cfg.Name)
+		s.NumPorts = cfg.NumPorts
+		for _, v := range cfg.VLANs {
+			s.VLANs = append(s.VLANs, core.VLAN{Port: v.Port, Mode: v.Mode, VLANID: v.VLANID})
 		}
-		if err := t.AddNode(n); err != nil {
+		for _, ic := range cfg.Interfaces {
+			s.AddInterfaceWithMAC(ic.Name, ic.MAC)
+		}
+		if err := t.AddNode(s.Node); err != nil {
 			return err
 		}
 	}
 
 	for _, cfg := range tf.Routers {
-		n := core.NewNode(cfg.Name, core.NodeTypeRouter)
+		r := core.NewRouter(cfg.Name)
 		for _, ifcfg := range cfg.Interfaces {
 			portName := fmt.Sprintf("%d", ifcfg.Port)
 			if ifcfg.MAC != "" {
-				n.AddInterfaceWithMAC(portName, ifcfg.MAC)
+				r.AddInterfaceWithMAC(portName, ifcfg.MAC)
 			} else {
-				if _, err := n.AddInterface(portName); err != nil {
+				if _, err := r.AddInterface(portName); err != nil {
 					return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
 				}
 			}
+			r.RouterInterfaces[ifcfg.Port] = core.RouterIfaceConfig{
+				Port: ifcfg.Port,
+				IPAddress: ifcfg.IPAddress,
+			}
 		}
-		if err := t.AddNode(n); err != nil {
+		for _, rt := range cfg.RoutingTable {
+			r.RoutingTable = append(r.RoutingTable, core.Route{
+				Destination: rt.Destination,
+				NextHop: rt.NextHop,
+				Interface: rt.Interface,
+			})
+		}
+		if err := t.AddNode(r.Node); err != nil {
 			return err
 		}
 	}
+
 	for i, lcfg := range tf.Links {
 		ifaceA, err := t.resolveOrCreateInterface(lcfg.Endpoints[0])
 		if err != nil {
