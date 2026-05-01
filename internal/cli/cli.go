@@ -125,20 +125,19 @@ func (c *CLI) cmdCreate(args []string) {
 	kind := strings.ToLower(args[0])
 	name := args[1]
 
-	var nodeType core.NodeType
+	var n *core.Node
 	switch kind {
 	case "host":
-		nodeType = core.NodeTypeHost
+		n = core.NewHost(name).Node
 	case "switch":
-		nodeType = core.NodeTypeSwitch
+		n = core.NewSwitch(name).Node
 	case "router":
-		nodeType = core.NodeTypeRouter
+		n = core.NewRouter(name).Node
 	default:
 		fmt.Printf("[ERROR] Unknown device type '%s'. Use: host, switch, router.\n", kind)
 		return
 	}
 
-	n := core.NewNode(name, nodeType)
 	if err := c.topology.AddNode(n); err != nil {
 		fmt.Printf("[ERROR] %v\n", err)
 		return
