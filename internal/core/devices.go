@@ -4,10 +4,16 @@ type Host struct {
 	*Node
 	IPAddress string
 	DefaultGateway string
+	ARPCache map[string]string
+	PacketQueue map[string][][]byte
 }
 
 func NewHost(name string) *Host {
-	h := &Host{Node: NewNode(name, NodeTypeHost)}
+	h := &Host{
+		Node: NewNode(name, NodeTypeHost),
+		ARPCache: make(map[string]string),
+		PacketQueue: make(map[string][][]byte),
+	}
 	h.Node.Device = h
 	return h
 }
