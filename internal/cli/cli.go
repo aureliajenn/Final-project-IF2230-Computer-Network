@@ -84,6 +84,12 @@ func (c *CLI) dispatch(line string) bool {
 	case "load":
 		c.cmdLoad(args)
 
+	case "mac":
+		c.cmdMac(args)
+
+	case "arp":
+		c.cmdArp(args)
+
 	default:
 		fmt.Printf("[ERROR] Unknown command: '%s'. Type 'help' for usage.\n", cmd)
 	}
@@ -106,7 +112,8 @@ Available commands:
 
   topology                          Print a summary of the current topology
   show   <node>                     Print detailed information about one node
-
+  mac    <switch>                   Print MAC Address Table of a switch
+  arp    <host>                     Print ARP Cache of a host
   save   [filename]                 Save topology to JSON (default: topology.json)
   load   [filename]                 Load topology from JSON (default: topology.json)
 
@@ -304,4 +311,65 @@ func fields(s string) []string {
 		tokens = append(tokens, current.String())
 	}
 	return tokens
+}
+
+// handles mac <switch_name>
+func (c *CLI) cmdMac(args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: mac <switch_name>")
+		return
+	}
+	nodeName := args[0]
+	n := c.topology.GetNode(nodeName)
+	if n == nil {
+		fmt.Printf("[ERROR] Node '%s' not found.\n", nodeName)
+		return
+	}
+
+	// Memastikan node yang dipanggil sebuah Switch
+	sw, ok := n.Device.(*core.Switch)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Switch.\n", nodeName)
+		return
+	}
+
+	fmt.Printf("\n  MAC Table for Switch: %s  \n", sw.Name)
+	fmt.Printf("%-20s | %-10s\n", "VLAN:MAC Address", "Port")
+	fmt.Println(strings.Repeat("-", 35))
+	
+	// TODO: Implementasi MAC Table di Switch dan cetak isinya di sini.
+}
+
+// handles arp <host_name>
+func (c *CLI) cmdArp(args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: arp <host_name>")
+		return
+	}
+	nodeName := args[0]
+	n := c.topology.GetNode(nodeName)
+	if n == nil {
+		fmt.Printf("[ERROR] Node '%s' not found.\n", nodeName)
+		return
+	}
+
+	// Memastikan node yang dipanggil sebuah Host 
+	host, ok := n.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", nodeName)
+		return
+	}
+
+	fmt.Printf("\n  ARP Cache for Host: %s  \n", host.Name)
+	fmt.Printf("%-18s | %-18s\n", "IP Address", "MAC Address")
+	fmt.Println(strings.Repeat("-", 40))
+	
+	if len(host.ARPCache) == 0 {
+		fmt.Println("(empty)")
+	} else {
+		for ip, mac := range host.ARPCache {
+			fmt.Printf("%-18s | %-18s\n", ip, mac)
+		}
+	}
+	fmt.Println()
 }
