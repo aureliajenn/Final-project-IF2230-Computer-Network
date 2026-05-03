@@ -1,5 +1,12 @@
 package core
 
+import (
+	"fmt"
+	"strconv"
+	"magi-system/internal/layer2"
+	"strings"
+)
+
 type Host struct {
 	*Node
 	IPAddress string
@@ -18,6 +25,129 @@ func NewHost(name string) *Host {
 	return h
 }
 
+func (h *Host) cleanIP() string {
+	return strings.Split(h.IPAddress, "/")[0]
+}
+
+// Dipanggil oleh layer 3 saat ingin mengirim data
+func (h *Host) SendIPPacket(targetIP string, payload []byte) {
+	ifaces := h.Interfaces()
+	if len(ifaces) == 0 || !ifaces[0].IsConnected() {
+		fmt.Printf("[L2: IPv4] Host %s failed to send, cable not connected.\n", h.Name)
+		return
+	}
+	outIface := ifaces[0]
+
+	// 1. Cek MAC tujuan sudah ada di ARP Cache
+	targetMAC, exists := h.ARPCache[targetIP]
+	if exists {
+		// Cache HIT! Bungkus ke Ethernet Frame dan kirim.
+		frame := &layer2.EthernetFrame{
+			DestinationMAC: targetMAC,
+			SourceMAC:      outIface.MAC,
+			EtherType:      layer2.EtherTypeIPv4,
+			Payload:        payload,
+		}
+		outIface.Send(frame.ToBytes())
+		fmt.Printf("[L2: IPv4] Host %s sending IP packet directly to %s (Cache Hit)\n", h.Name, targetMAC)
+		return
+	}
+
+	// 2. Cache MISS! Masukkan data ke Queue
+	fmt.Printf("[L2: ARP] Host %s queueing IP packet for %s (Cache Miss)\n", h.Name, targetIP)
+	h.PacketQueue[targetIP] = append(h.PacketQueue[targetIP], payload)
+
+	// 3. Bangun dan kirim pesan ARP Request secara Broadcast
+	arpReq := &layer2.ARPMessage{
+		Opcode:    layer2.ARPOpcodeRequest,
+		SenderMAC: outIface.MAC,
+		SenderIP:  h.cleanIP(),
+		TargetMAC: "", // Akan diubah jadi nol (00:00:...) oleh ToBytes()
+		TargetIP:  targetIP,
+	}
+
+	frame := &layer2.EthernetFrame{
+		DestinationMAC: layer2.BroadcastMAC,
+		SourceMAC:      outIface.MAC,
+		EtherType:      layer2.EtherTypeARP,
+		Payload:        arpReq.ToBytes(),
+	}
+	
+	fmt.Printf("[L2: ARP] Host %s broadcasting ARP Request for %s...\n", h.Name, targetIP)
+	outIface.Send(frame.ToBytes())
+}
+
+func (h *Host) HandleReceive(iface *Interface, data []byte) {
+	// Bongkar byte menjadi Ethernet Frame
+	frame, err := layer2.EthernetFrameFromBytes(data)
+	if err != nil {
+		return
+	}
+
+	// Filter
+	if frame.EtherType == layer2.EtherTypeARP {
+		arp := &layer2.ARPMessage{}
+		if err := arp.FromBytes(frame.Payload); err != nil {
+			return
+		}
+
+		// Pastikan ARP memang ditujukan untuk IP Host ini
+		if arp.TargetIP != h.cleanIP() {
+			return 
+		}
+
+		// Skenario A: Menerima ARP Request dari orang lain
+		if arp.Opcode == layer2.ARPOpcodeRequest {
+			fmt.Printf("[L2: ARP] Host %s received ARP Request from %s, replying with MAC...\n", h.Name, arp.SenderIP)
+			
+			// Buat balasan
+			reply := &layer2.ARPMessage{
+				Opcode:    layer2.ARPOpcodeReply,
+				SenderMAC: iface.MAC,
+				SenderIP:  h.cleanIP(),
+				TargetMAC: arp.SenderMAC,
+				TargetIP:  arp.SenderIP,
+			}
+
+			replyFrame := &layer2.EthernetFrame{
+				DestinationMAC: arp.SenderMAC,
+				SourceMAC:      iface.MAC,
+				EtherType:      layer2.EtherTypeARP,
+				Payload:        reply.ToBytes(),
+			}
+			iface.Send(replyFrame.ToBytes())
+		}
+
+		// Skenario B: Menerima ARP Reply dari target yang dicari
+		if arp.Opcode == layer2.ARPOpcodeReply {
+			fmt.Printf("[L2: ARP] Host %s received ARP Reply: %s is at %s\n", h.Name, arp.SenderIP, arp.SenderMAC)
+			
+			// 1. Simpan ke Cache
+			h.ARPCache[arp.SenderIP] = arp.SenderMAC
+
+			// 2. Cek apakah ada antrean yang tertahan untuk IP tersebut
+			if queuedPackets, ok := h.PacketQueue[arp.SenderIP]; ok {
+				fmt.Printf("[L2: ARP] Host %s releasing %d queued packet(s) for %s\n", h.Name, len(queuedPackets), arp.SenderIP)
+				
+				for _, payload := range queuedPackets {
+					outFrame := &layer2.EthernetFrame{
+						DestinationMAC: arp.SenderMAC,
+						SourceMAC:      iface.MAC,
+						EtherType:      layer2.EtherTypeIPv4,
+						Payload:        payload,
+					}
+					iface.Send(outFrame.ToBytes())
+				}
+				// 3. Hapus antrean karena sudah dikirim semua
+				delete(h.PacketQueue, arp.SenderIP)
+			}
+		}
+	} else if frame.EtherType == layer2.EtherTypeIPv4 {
+		fmt.Printf("[L2: IPv4] Host %s successfully received IPv4 packet from MAC %s\n", h.Name, frame.SourceMAC)
+		fmt.Printf("\n")
+	}
+}
+
 type VLAN struct {
 	Port   int
 	Mode   string
@@ -28,12 +158,67 @@ type Switch struct {
 	*Node
 	NumPorts int
 	VLANs    []VLAN
+	MACTable map[string]string
 }
 
 func NewSwitch(name string) *Switch {
-	s := &Switch{Node: NewNode(name, NodeTypeSwitch)}
+	s := &Switch{
+		Node:     NewNode(name, NodeTypeSwitch),
+		MACTable: make(map[string]string),
+	}
 	s.Node.Device = s
 	return s
+}
+
+func (s *Switch) getPortVLAN(portName string) int {
+	portNum, err := strconv.Atoi(portName)
+	if err != nil {
+		return 1
+	}
+	for _, v := range s.VLANs {
+		if v.Port == portNum {
+			return v.VLANID
+		}
+	}
+	return 1
+}
+
+func (s *Switch) HandleReceive(iface *Interface, data []byte) {
+	// 1. Bongkar paket menjadi Ethernet Frame
+	frame, err := layer2.EthernetFrameFromBytes(data)
+	if err != nil {
+		return
+	}
+
+	portName := iface.Name
+	vlanID := s.getPortVLAN(portName)
+
+	// 2. MAC Learning: Catat yang baru saja mengirim data
+	// vlan_id:mac_address
+	macKey := fmt.Sprintf("%d:%s", vlanID, frame.SourceMAC)
+	s.MACTable[macKey] = portName
+
+	// 3. Tentukan Tujuan (Forwarding atau Flooding)
+	dstKey := fmt.Sprintf("%d:%s", vlanID, frame.DestinationMAC)
+	targetPort, isKnown := s.MACTable[dstKey]
+	isBroadcast := layer2.IsBroadcastMAC(frame.DestinationMAC)
+
+	if isBroadcast || !isKnown {
+		// FLOODING: Kirim ke semua port di VLAN yang sama, kecuali port asal
+		fmt.Printf("[L2: ETH] Switch %s Flooding frame from Port %s (VLAN %d)\n", s.Name, portName, vlanID)
+		
+		for _, otherIface := range s.Interfaces() {
+			if otherIface.Name != portName && s.getPortVLAN(otherIface.Name) == vlanID {
+				otherIface.Send(data)
+			}
+		}
+	} else {
+		// FORWARDING: Kirim hanya ke port spesifik
+		fmt.Printf("[L2: ETH] Switch %s Forwarding frame from Port %s to Port %s (VLAN %d)\n", s.Name, portName, targetPort, vlanID)		
+		if targetIface := s.GetInterface(targetPort); targetIface != nil {
+			targetIface.Send(data)
+		}
+	}
 }
 
 type Route struct {

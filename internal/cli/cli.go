@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"magi-system/internal/config"
 	"magi-system/internal/core"
@@ -91,6 +92,18 @@ func (c *CLI) dispatch(line string) bool {
 		c.cmdArp(args)
 
 	default:
+		// Dummy ping
+		if n := c.topology.GetNode(tokens[0]); n != nil {
+			if len(args) > 0 {
+				subCmd := strings.ToLower(args[0])
+				subArgs := args[1:]
+				
+				if subCmd == "ping" {
+					c.cmdPing(n, subArgs)
+					return false
+				}
+			}
+		}
 		fmt.Printf("[ERROR] Unknown command: '%s'. Type 'help' for usage.\n", cmd)
 	}
 	return false
@@ -333,11 +346,24 @@ func (c *CLI) cmdMac(args []string) {
 		return
 	}
 
-	fmt.Printf("\n  MAC Table for Switch: %s  \n", sw.Name)
-	fmt.Printf("%-20s | %-10s\n", "VLAN:MAC Address", "Port")
-	fmt.Println(strings.Repeat("-", 35))
+	fmt.Printf("\n          Mac Address Table\n")
+	fmt.Printf("-------------------------------------------\n\n")
+	fmt.Printf("%-7s %-17s %s\n", "Vlan", "Mac Address", "Ports")
+	fmt.Printf("%-7s %-17s %s\n", "----", "-----------", "-----")
 	
-	// TODO: Implementasi MAC Table di Switch dan cetak isinya di sini.
+	if len(sw.MACTable) == 0 {
+		fmt.Println("          (empty)")
+	} else {
+		for macKey, port := range sw.MACTable {
+			parts := strings.SplitN(macKey, ":", 2)
+			if len(parts) == 2 {
+				vlanStr := parts[0]
+				macStr := parts[1]
+				fmt.Printf("%4s    %-17s %s\n", vlanStr, macStr, port)
+			}
+		}
+	}
+	fmt.Println()
 }
 
 // handles arp <host_name>
@@ -372,4 +398,26 @@ func (c *CLI) cmdArp(args []string) {
 		}
 	}
 	fmt.Println()
+}
+
+// Dummy ping
+// handles <host> ping <ip>
+func (c *CLI) cmdPing(node *core.Node, args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> ping <ip>")
+		return
+	}
+	targetIP := args[0]
+
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	dummyPayload := []byte("PING_DUMMY")
+	
+	fmt.Printf("\n[CLI] Instructing %s to ping %s...\n", host.Name, targetIP)
+	host.SendIPPacket(targetIP, dummyPayload)
+	time.Sleep(300 * time.Millisecond)
 }

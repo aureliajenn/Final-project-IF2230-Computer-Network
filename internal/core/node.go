@@ -87,10 +87,14 @@ func (n *Node) RemoveInterface(portName string) error {
 	return nil
 }
 
+type DeviceReceiver interface {
+	HandleReceive(iface *Interface, data []byte)
+}
+
 func (n *Node) HandleReceive(iface *Interface, data []byte) {
-	// Later milestones override this in embedded structs
-	_ = iface
-	_ = data
+	if receiver, ok := n.Device.(DeviceReceiver); ok {
+		receiver.HandleReceive(iface, data)
+	}
 }
 
 func (n *Node) InterfaceCount() int {
