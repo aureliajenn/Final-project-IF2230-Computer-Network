@@ -81,8 +81,45 @@ func (p *IPPacket) rawHeader() []byte {
 	return hdr
 }
 
-func FromBytes(data []byte) (*IPPacket, error)
+func FromBytes(data []byte) (*IPPacket, error) {
+	if len(data) < IPv4HeaderLen {
+		return nil, fmt.Errorf("packet too short. need %d bytes, got %d", IPv4HeaderLen, len(data))
+	}
 
+	vIHL := data[0]
+	ihl := int(vIHL&0x0F) * 4
+	if ihl < IPv4HeaderLen {
+		return nil, fmt.Errorf("IHL field %d is invalid (minimum is 5 → 20 bytes)", vIHL&0x0F)
+	}
+	if len(data) < ihl {
+		return nil, fmt.Errorf("data length %d is shorter than IHL %d", len(data), ihl)
+	}
+
+	totalLen := binary.BigEndian.Uint16(data[2:4])
+	if int(totalLen) < ihl {
+		return nil, fmt.Errorf("TotalLen %d < IHL %d — malformed packet", totalLen, ihl)
+	}
+
+	payloadEnd := int(totalLen)
+	if payloadEnd > len(data) {
+		payloadEnd = len(data)
+	}
+	payload := make([]byte, payloadEnd-ihl)
+	copy(payload, data[ihl:payloadEnd])
+
+	p := &IPPacket{
+		VersionIHL: vIHL,
+		TOS: data[1],
+		TotalLen: totalLen,
+		TTL: data[8],
+		Protocol: data[9],
+		Checksum: binary.BigEndian.Uint16(data[10:12]),
+		SourceIP: bytesToIP([4]byte{data[12], data[13], data[14], data[15]}),
+		DestIP: bytesToIP([4]byte{data[16], data[17], data[18], data[19]}),
+		Payload: payload,
+	}
+	return p, nil
+}
 func ComputeChecksum(data []byte) uint16
 
 func ValidateChecksum(packet *IPPacket) bool
