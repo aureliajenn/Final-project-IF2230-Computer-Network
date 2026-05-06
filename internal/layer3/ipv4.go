@@ -1,6 +1,7 @@
 package layer3
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 )
@@ -53,11 +54,34 @@ func NewIPPacket(srcIP, dstIP string, protocol uint8, ttl uint8, payload []byte)
 }
 
 
-func (p *IPPacket) ToBytes() []byte
+func (p *IPPacket) ToBytes() []byte {
+	hdr := p.rawHeader()
+	binary.BigEndian.PutUint16(hdr[10:12], p.Checksum)
 
+	out := make([]byte, len(hdr)+len(p.Payload))
+	copy(out, hdr)
+	copy(out[len(hdr):], p.Payload)
+	return out
+}
+
+func (p *IPPacket) rawHeader() []byte {
+	hdr := make([]byte, IPv4HeaderLen)
+
+	src, _ := IPToBytes(p.SourceIP)
+	dst, _ := IPToBytes(p.DestIP)
+
+	hdr[0] = p.VersionIHL
+	hdr[1] = p.TOS
+	binary.BigEndian.PutUint16(hdr[2:4], p.TotalLen)
+	hdr[8] = p.TTL
+	hdr[9] = p.Protocol
+	copy(hdr[12:16], src[:])
+	copy(hdr[16:20], dst[:])
+
+	return hdr
+}
 
 func FromBytes(data []byte) (*IPPacket, error)
-
 
 func ComputeChecksum(data []byte) uint16
 
@@ -74,5 +98,3 @@ func (p *IPPacket) Version() uint8
 func IPToBytes(ip string) ([4]byte, error)
 
 func bytesToIP(b [4]byte) string
-
-func (p *IPPacket) rawHeader() []byte
