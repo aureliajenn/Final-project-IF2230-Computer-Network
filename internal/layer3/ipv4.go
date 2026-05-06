@@ -149,12 +149,39 @@ func (p *IPPacket) RecomputeChecksum() {
 	p.Checksum = ComputeChecksum(p.rawHeader())
 }
 
-func (p *IPPacket) HeaderLen() int
+func (p *IPPacket) HeaderLen() int {
+	return int(p.VersionIHL&0x0F) * 4
+}
 
-func (p *IPPacket) PayloadLen() int
+func (p *IPPacket) PayloadLen() int {
+	hlen := p.HeaderLen()
+	total := int(p.TotalLen)
+	if total <= hlen {
+		return 0
+	}
+	return total - hlen
+}
 
-func (p *IPPacket) Version() uint8
+func (p *IPPacket) Version() uint8 {
+	return p.VersionIHL >> 4
+}
 
-func IPToBytes(ip string) ([4]byte, error)
 
-func bytesToIP(b [4]byte) string
+func IPToBytes(ip string) ([4]byte, error) {
+	var out [4]byte
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return out, fmt.Errorf("invalid IP address: %q", ip)
+	}
+	v4 := parsed.To4()
+	if v4 == nil {
+		return out, fmt.Errorf("not an IPv4 address: %q", ip)
+	}
+	copy(out[:], v4)
+	return out, nil
+}
+
+
+func bytesToIP(b [4]byte) string {
+	return net.IP(b[:]).String()
+}
