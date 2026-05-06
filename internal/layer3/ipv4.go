@@ -120,11 +120,34 @@ func FromBytes(data []byte) (*IPPacket, error) {
 	}
 	return p, nil
 }
-func ComputeChecksum(data []byte) uint16
+func ComputeChecksum(data []byte) uint16 {
+	var sum uint32
 
-func ValidateChecksum(packet *IPPacket) bool
+	for i := 0; i+1 < len(data); i += 2 {
+		sum += uint32(data[i])<<8 | uint32(data[i+1])
+	}
 
-func (p *IPPacket) RecomputeChecksum()
+	if len(data)%2 != 0 {
+		sum += uint32(data[len(data)-1]) << 8
+	}
+
+	for sum>>16 != 0 {
+		sum = (sum & 0xFFFF) + (sum >> 16)
+	}
+
+	return ^uint16(sum)
+}
+
+func ValidateChecksum(packet *IPPacket) bool {
+	hdr := packet.rawHeader()
+	binary.BigEndian.PutUint16(hdr[10:12], packet.Checksum)
+	return ComputeChecksum(hdr) == 0
+}
+
+func (p *IPPacket) RecomputeChecksum() {
+	p.Checksum = 0
+	p.Checksum = ComputeChecksum(p.rawHeader())
+}
 
 func (p *IPPacket) HeaderLen() int
 
