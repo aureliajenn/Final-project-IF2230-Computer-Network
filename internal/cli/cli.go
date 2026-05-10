@@ -9,6 +9,7 @@ import (
 
 	"magi-system/internal/config"
 	"magi-system/internal/core"
+	"magi-system/internal/layer3"
 )
 
 type CLI struct {
@@ -415,9 +416,7 @@ func (c *CLI) cmdPing(node *core.Node, args []string) {
 		return
 	}
 
-	dummyPayload := []byte("PING_DUMMY")
-	
 	fmt.Printf("\n[CLI] Instructing %s to ping %s...\n", host.Name, targetIP)
-	host.SendIPPacket(targetIP, dummyPayload)
+	layer3.SendPing(host, targetIP, 1) 
 	time.Sleep(300 * time.Millisecond)
 }

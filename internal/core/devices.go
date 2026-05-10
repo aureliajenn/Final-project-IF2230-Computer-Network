@@ -3,8 +3,9 @@ package core
 import (
 	"fmt"
 	"strconv"
-	"magi-system/internal/layer2"
 	"strings"
+
+	"magi-system/internal/layer2"
 )
 
 type Host struct {
@@ -13,6 +14,8 @@ type Host struct {
 	DefaultGateway string
 	ARPCache map[string]string
 	PacketQueue map[string][][]byte
+
+	OnReceiveIPv4 func(host *Host, payload []byte)
 }
 
 func NewHost(name string) *Host {
@@ -76,6 +79,7 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 	fmt.Printf("[L2: ARP] Host %s broadcasting ARP Request for %s...\n", h.Name, targetIP)
 	outIface.Send(frame.ToBytes())
 }
+
 
 func (h *Host) HandleReceive(iface *Interface, data []byte) {
 	// Bongkar byte menjadi Ethernet Frame
@@ -143,8 +147,13 @@ func (h *Host) HandleReceive(iface *Interface, data []byte) {
 			}
 		}
 	} else if frame.EtherType == layer2.EtherTypeIPv4 {
-		fmt.Printf("[L2: IPv4] Host %s successfully received IPv4 packet from MAC %s\n", h.Name, frame.SourceMAC)
-		fmt.Printf("\n")
+		// [REVISI]: Serahkan pemrosesan IPv4 ke Hook L3
+		if h.OnReceiveIPv4 != nil {
+			h.OnReceiveIPv4(h, frame.Payload)
+		} else {
+			fmt.Printf("[L2: IPv4] Host %s successfully received IPv4 packet from MAC %s\n", h.Name, frame.SourceMAC)
+			fmt.Printf("\n")
+		}
 	}
 }
 

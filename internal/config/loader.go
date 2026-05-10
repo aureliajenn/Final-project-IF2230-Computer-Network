@@ -333,6 +333,7 @@ func (t *Topology) Load(path string) error {
 		if err := t.AddNode(h.Node); err != nil {
 			return err
 		}
+		layer3.AttachHostHooks(h)
 	}
 
 	for _, cfg := range tf.Switches {

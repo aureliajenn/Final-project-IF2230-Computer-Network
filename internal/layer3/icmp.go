@@ -3,6 +3,11 @@ package layer3
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"magi-system/internal/core"
 )
 
 const (
@@ -130,5 +135,72 @@ func NewICMPEchoReply(identifier uint16, sequenceNum uint16, data []byte) *ICMPM
 		Type:    ICMPTypeEchoReply, // 0
 		Code:    0,
 		Payload: payload,
+	}
+}
+
+func SendPing(h *core.Host, targetIP string, seq uint16) {
+	timestamp := time.Now().UnixNano()
+	payload := make([]byte, 8)
+	binary.BigEndian.PutUint64(payload, uint64(timestamp))
+
+	icmpReq := NewICMPEchoRequest(1, seq, payload)
+	cleanIP := strings.Split(h.IPAddress, "/")[0]
+	
+	ipPacket, err := NewIPPacket(
+		cleanIP,
+		targetIP,
+		ProtocolICMP,
+		DefaultTTL,
+		icmpReq.ToBytes(),
+	)
+	if err != nil {
+		fmt.Printf("Gagal merakit paket Ping: %v\n", err)
+		return
+	}
+	h.SendIPPacket(targetIP, ipPacket.ToBytes())
+}
+
+func AttachHostHooks(h *core.Host) {
+	h.OnReceiveIPv4 = func(host *core.Host, payload []byte) {
+		ipPacket, err := FromBytes(payload)
+		if err != nil { return }
+
+		if ipPacket.Protocol == ProtocolICMP {
+			icmpMsg := &ICMPMessage{}
+			if err := icmpMsg.FromBytes(ipPacket.Payload); err != nil { return }
+
+			cleanIP := strings.Split(host.IPAddress, "/")[0]
+
+			switch icmpMsg.Type {
+			case ICMPTypeEchoRequest:
+				identifier := binary.BigEndian.Uint16(icmpMsg.Payload[0:2])
+				seq := binary.BigEndian.Uint16(icmpMsg.Payload[2:4])
+				originalData := icmpMsg.Payload[4:]
+
+				reply := NewICMPEchoReply(identifier, seq, originalData)
+				replyIP, _ := NewIPPacket(
+					cleanIP, ipPacket.SourceIP, ProtocolICMP, DefaultTTL, reply.ToBytes(),
+				)
+				host.SendIPPacket(ipPacket.SourceIP, replyIP.ToBytes())
+
+			case ICMPTypeEchoReply:
+				seq := binary.BigEndian.Uint16(icmpMsg.Payload[2:4])
+				originalData := icmpMsg.Payload[4:]
+
+				if len(originalData) == 8 {
+					sentTime := int64(binary.BigEndian.Uint64(originalData))
+					rtt := time.Duration(time.Now().UnixNano() - sentTime)
+					fmt.Printf("64 bytes from %s: icmp_seq=%d ttl=%d time=%v\n", ipPacket.SourceIP, seq, ipPacket.TTL, rtt)
+				}
+				
+			case ICMPTypeTimeExceeded:
+				fmt.Printf("Reply from %s: Time to live exceeded\n", ipPacket.SourceIP)
+
+			case ICMPTypeDestinationUnreachable:
+				fmt.Printf("Reply from %s: Destination Net/Host Unreachable\n", ipPacket.SourceIP)
+			}
+		} else {
+			fmt.Printf("[L3: IPv4] Host %s menerima paket reguler dari %s\n", host.Name, ipPacket.SourceIP)
+		}
 	}
 }
