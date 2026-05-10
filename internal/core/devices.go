@@ -229,6 +229,7 @@ type Route struct {
 
 type RouterIfaceConfig struct {
 	Port int
+	VLANID    int
 	IPAddress string
 }
 
@@ -237,19 +238,156 @@ type Router struct {
 	RouterInterfaces map[int]RouterIfaceConfig
 	RoutingTable []Route
 	ReceiveHandler func(*Interface, []byte)
+	ARPCache         map[string]string
+	PacketQueue      map[string][][]byte
 }
 
 func NewRouter(name string) *Router {
 	r := &Router{
 		Node: NewNode(name, NodeTypeRouter),
 		RouterInterfaces: make(map[int]RouterIfaceConfig),
+		ARPCache:         make(map[string]string),
+		PacketQueue:      make(map[string][][]byte),
 	}
 	r.Node.Device = r
 	return r
 }
 
+
 func (r *Router) HandleReceive(iface *Interface, data []byte) {
+	frame, err := layer2.EthernetFrameFromBytes(data)
+	if err != nil {
+		return
+	}
+
+	physicalPortNum, _ := strconv.Atoi(iface.Name)
+	incomingVLAN := 0
+	if frame.VLANID != nil {
+		incomingVLAN = int(*frame.VLANID)
+	}
+
+	// 1. Menangani L2 (ARP) secara langsung di dalam core perangkat Router
+	if frame.EtherType == layer2.EtherTypeARP {
+		arp := &layer2.ARPMessage{}
+		if err := arp.FromBytes(frame.Payload); err != nil {
+			return
+		}
+
+		var activeSubConfig *RouterIfaceConfig
+		for _, config := range r.RouterInterfaces {
+			confPort := config.Port
+			if confPort == 0 { confPort = physicalPortNum } 
+			
+			if confPort == physicalPortNum && config.VLANID == incomingVLAN {
+				c := config
+				activeSubConfig = &c
+				break
+			}
+		}
+
+		// Drop L2 packet jika tidak ada sub-interface untuk VLAN ini
+		if activeSubConfig == nil {
+			return
+		}
+
+		cleanIP := strings.Split(activeSubConfig.IPAddress, "/")[0]
+		if arp.TargetIP != cleanIP {
+			return
+		}
+
+		if arp.Opcode == layer2.ARPOpcodeRequest {
+			// Jawab request dengan MAC Interface Router
+			reply := &layer2.ARPMessage{
+				Opcode:    layer2.ARPOpcodeReply,
+				SenderMAC: iface.MAC,
+				SenderIP:  cleanIP,
+				TargetMAC: arp.SenderMAC,
+				TargetIP:  arp.SenderIP,
+			}
+			replyFrame := &layer2.EthernetFrame{
+				DestinationMAC: arp.SenderMAC,
+				SourceMAC:      iface.MAC,
+				EtherType:      layer2.EtherTypeARP,
+				VLANID:         frame.VLANID,
+				Payload:        reply.ToBytes(),
+			}
+			iface.Send(replyFrame.ToBytes())
+
+		} else if arp.Opcode == layer2.ARPOpcodeReply {
+			// Simpan hasil ke cache dan kirim paket yang tertunda
+			r.ARPCache[arp.SenderIP] = arp.SenderMAC
+			if queuedPackets, ok := r.PacketQueue[arp.SenderIP]; ok {
+				for _, payload := range queuedPackets {
+					outFrame := &layer2.EthernetFrame{
+						DestinationMAC: arp.SenderMAC,
+						SourceMAC:      iface.MAC,
+						EtherType:      layer2.EtherTypeIPv4,
+						VLANID:         frame.VLANID,
+						Payload:        payload,
+					}
+					iface.Send(outFrame.ToBytes())
+				}
+				delete(r.PacketQueue, arp.SenderIP)
+			}
+		}
+		return
+	}
+
+	// 2. Jika merupakan lalu lintas IPv4 biasa, teruskan ke Routing Engine di L3
 	if r.ReceiveHandler != nil {
 		r.ReceiveHandler(iface, data)
 	}
+}
+
+func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []byte) {
+	subConfig, ok := r.RouterInterfaces[outSubIfaceID]
+	if !ok {
+		return
+	}
+
+	physicalPort := subConfig.Port
+	if physicalPort == 0 { physicalPort = outSubIfaceID }
+	
+	outIfaceName := strconv.Itoa(physicalPort)
+	outIface := r.GetInterface(outIfaceName)
+	if outIface == nil || !outIface.IsConnected() {
+		return
+	}
+
+	// Siapkan VLAN Tag baru (802.1Q)
+	var vlanIDPtr *uint16
+	if subConfig.VLANID != 0 {
+		vID := uint16(subConfig.VLANID)
+		vlanIDPtr = &vID
+	}
+
+	targetMAC, exists := r.ARPCache[nextHopIP]
+	if exists {
+		frame := &layer2.EthernetFrame{
+			DestinationMAC: targetMAC,
+			SourceMAC:      outIface.MAC,
+			EtherType:      layer2.EtherTypeIPv4,
+			VLANID:         vlanIDPtr,
+			Payload:        payload,
+		}
+		outIface.Send(frame.ToBytes())
+		return
+	}
+
+	r.PacketQueue[nextHopIP] = append(r.PacketQueue[nextHopIP], payload)
+	cleanIP := strings.Split(subConfig.IPAddress, "/")[0]
+	arpReq := &layer2.ARPMessage{
+		Opcode:    layer2.ARPOpcodeRequest,
+		SenderMAC: outIface.MAC,
+		SenderIP:  cleanIP,
+		TargetIP:  nextHopIP,
+	}
+	frame := &layer2.EthernetFrame{
+		DestinationMAC: layer2.BroadcastMAC,
+		SourceMAC:      outIface.MAC,
+		EtherType:      layer2.EtherTypeARP,
+		VLANID:         vlanIDPtr,
+		Payload:        arpReq.ToBytes(),
+	}
+	outIface.Send(frame.ToBytes())
 }

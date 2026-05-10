@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"magi-system/internal/core"
+	"magi-system/internal/layer3"
 )
 
 type TopologyFile struct {
@@ -373,6 +374,17 @@ func (t *Topology) Load(path string) error {
 		if err := t.AddNode(r.Node); err != nil {
 			return err
 		}
+		layer3.AttachRouterHooks(r, layer3.RouterHooks{
+			OnForward: func(event layer3.RouterHookEvent) {
+				// Ketika Engine L3 berhasil mendapat rute, teruskan instruksi ke Core L2 Router
+				event.Router.ForwardIPPacket(
+					event.Result.OutInterface,
+					event.Result.NextHopIP,
+					event.Result.Packet.ToBytes(),
+				)
+			},
+			// Hook untuk OnNoRoute dan OnTTLExpired bisa ditambahkan di sini nantinya untuk ICMP
+		})
 	}
 
 	for i, lcfg := range tf.Links {
