@@ -160,6 +160,28 @@ func SendPing(h *core.Host, targetIP string, seq uint16) {
 	h.SendIPPacket(targetIP, ipPacket.ToBytes())
 }
 
+func SendTraceroutePing(h *core.Host, targetIP string, seq uint16, ttl uint8) {
+	timestamp := time.Now().UnixNano()
+	payload := make([]byte, 8)
+	binary.BigEndian.PutUint64(payload, uint64(timestamp))
+
+	icmpReq := NewICMPEchoRequest(1, seq, payload)
+	cleanIP := strings.Split(h.IPAddress, "/")[0]
+	
+	ipPacket, err := NewIPPacket(
+		cleanIP,
+		targetIP,
+		ProtocolICMP,
+		ttl,
+		icmpReq.ToBytes(),
+	)
+	if err != nil {
+		fmt.Printf("Gagal merakit paket Traceroute: %v\n", err)
+		return
+	}
+	h.SendIPPacket(targetIP, ipPacket.ToBytes())
+}
+
 func AttachHostHooks(h *core.Host) {
 	h.OnReceiveIPv4 = func(host *core.Host, payload []byte) {
 		ipPacket, err := FromBytes(payload)
