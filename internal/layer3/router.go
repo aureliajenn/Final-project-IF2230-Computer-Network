@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"magi-system/internal/core"
+	"magi-system/internal/layer2"
 )
 
 var (
@@ -22,10 +23,31 @@ var (
 )
 
 type RouteResult struct {
-	OutInterface int
-	NextHopIP    string
-	Packet       *IPPacket
-	Route        core.Route
+	Packet             *IPPacket
+	Route              core.Route
+	OutInterface       int
+	NextHopIP          string
+	TTLBefore          uint8
+	TTLAfter           uint8
+	VLANID             *uint16
+	OutInterfaceConfig *core.RouterIfaceConfig
+}
+
+type RouterHookEvent struct {
+	Router        *core.Router
+	InInterface   *core.Interface
+	EthernetFrame *layer2.EthernetFrame
+	Packet        *IPPacket
+	Result        *RouteResult
+	Err           error
+	RawFrame      []byte
+}
+
+type RouterHooks struct {
+	OnTTLExpired      func(RouterHookEvent)
+	OnNoRoute         func(RouterHookEvent)
+	OnInvalidChecksum func(RouterHookEvent)
+	OnForward         func(RouterHookEvent)
 }
 
 type routeCandidate struct {
@@ -36,28 +58,94 @@ type routeCandidate struct {
 }
 
 func RoutePacket(router *core.Router, packet *IPPacket) (*RouteResult, error) {
+	return routePacket(router, packet, nil)
+}
+
+func RoutePacketWithHooks(router *core.Router, packet *IPPacket, hooks RouterHooks) (*RouteResult, error) {
+	result, err := routePacket(router, packet, nil)
+	dispatchRouteHook(hooks, RouterHookEvent{
+		Router: router,
+		Packet: packet,
+		Result: result,
+		Err:    err,
+	})
+	return result, err
+}
+
+func AttachRouterHooks(router *core.Router, hooks RouterHooks) {
+	if router == nil {
+		return
+	}
+	router.ReceiveHandler = func(iface *core.Interface, raw []byte) {
+		_ = HandleRouterReceive(router, iface, raw, hooks)
+	}
+}
+
+func HandleRouterReceive(router *core.Router, iface *core.Interface, raw []byte, hooks RouterHooks) error {
+	if router == nil {
+		return ErrNilRouter
+	}
+
+	frame, err := layer2.EthernetFrameFromBytes(raw)
+	if err != nil {
+		return err
+	}
+	if frame.EtherType != layer2.EtherTypeIPv4 {
+		return nil
+	}
+
+	packet, err := FromBytes(frame.Payload)
+	event := RouterHookEvent{
+		Router:        router,
+		InInterface:   iface,
+		EthernetFrame: frame,
+		Packet:        packet,
+		RawFrame:      append([]byte(nil), raw...),
+		Err:           err,
+	}
+	if err != nil {
+		return err
+	}
+
+	result, err := routePacket(router, packet, frame.VLANID)
+	event.Result = result
+	event.Err = err
+	dispatchRouteHook(hooks, event)
+	return err
+}
+
+func routePacket(router *core.Router, packet *IPPacket, vlanID *uint16) (*RouteResult, error) {
 	if router == nil {
 		return nil, ErrNilRouter
 	}
 	if packet == nil {
 		return nil, ErrNilIPPacket
 	}
+
+	result := &RouteResult{
+		Packet:    packet,
+		TTLBefore: packet.TTL,
+		TTLAfter:  packet.TTL,
+		VLANID:    cloneVLANID(vlanID),
+	}
+
 	if !ValidateChecksum(packet) {
-		return nil, ErrInvalidIPv4Checksum
+		return result, ErrInvalidIPv4Checksum
 	}
 	if packet.TTL <= 1 {
-		return nil, ErrTTLExpired
+		return result, ErrTTLExpired
 	}
 
 	packet.TTL--
 	packet.RecomputeChecksum()
+	result.TTLAfter = packet.TTL
 
 	route, err := LookupRoute(router, packet.DestIP)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	if route.Interface <= 0 {
-		return nil, fmt.Errorf("%w: output interface must be positive", ErrInvalidRoute)
+		return result, fmt.Errorf("%w: output interface must be positive", ErrInvalidRoute)
 	}
 
 	nextHop := route.NextHop
@@ -65,15 +153,51 @@ func RoutePacket(router *core.Router, packet *IPPacket) (*RouteResult, error) {
 		nextHop = packet.DestIP
 	}
 	if _, err := parseIPv4(nextHop); err != nil {
-		return nil, fmt.Errorf("%w: next hop %q: %v", ErrInvalidRoute, nextHop, err)
+		return result, fmt.Errorf("%w: next hop %q: %v", ErrInvalidRoute, nextHop, err)
 	}
 
-	return &RouteResult{
-		OutInterface: route.Interface,
-		NextHopIP:    nextHop,
-		Packet:       packet,
-		Route:        route,
-	}, nil
+	result.Route = route
+	result.OutInterface = route.Interface
+	result.NextHopIP = nextHop
+	result.OutInterfaceConfig = routerInterfaceConfig(router, route.Interface)
+	return result, nil
+}
+
+func dispatchRouteHook(hooks RouterHooks, event RouterHookEvent) {
+	switch {
+	case event.Err == nil:
+		if hooks.OnForward != nil {
+			hooks.OnForward(event)
+		}
+	case errors.Is(event.Err, ErrTTLExpired):
+		if hooks.OnTTLExpired != nil {
+			hooks.OnTTLExpired(event)
+		}
+	case errors.Is(event.Err, ErrNoRoute):
+		if hooks.OnNoRoute != nil {
+			hooks.OnNoRoute(event)
+		}
+	case errors.Is(event.Err, ErrInvalidIPv4Checksum):
+		if hooks.OnInvalidChecksum != nil {
+			hooks.OnInvalidChecksum(event)
+		}
+	}
+}
+
+func routerInterfaceConfig(router *core.Router, port int) *core.RouterIfaceConfig {
+	conf, ok := router.RouterInterfaces[port]
+	if !ok {
+		return nil
+	}
+	return &conf
+}
+
+func cloneVLANID(vlanID *uint16) *uint16 {
+	if vlanID == nil {
+		return nil
+	}
+	cloned := *vlanID
+	return &cloned
 }
 
 func LookupRoute(router *core.Router, destIP string) (core.Route, error) {
