@@ -45,9 +45,11 @@ type RouterConfig struct {
 }
 
 type RouterIfaceCfg struct {
-	Port int `json:"port"`
+	ID        int    `json:"id"`        
+	Port      int    `json:"port"`      
+	VLANID    int    `json:"vlan_id"`  
 	IPAddress string `json:"ip_address,omitempty"`
-	MAC string `json:"mac,omitempty"`
+	MAC       string `json:"mac,omitempty"`
 }
 
 type RoutingEntryCfg struct {
@@ -357,12 +359,18 @@ func (t *Topology) Load(path string) error {
 			if ifcfg.MAC != "" {
 				r.AddInterfaceWithMAC(portName, ifcfg.MAC)
 			} else {
-				if _, err := r.AddInterface(portName); err != nil {
-					return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
+				if r.GetInterface(portName) == nil { 
+					if _, err := r.AddInterface(portName); err != nil {
+						return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
+					}
 				}
 			}
-			r.RouterInterfaces[ifcfg.Port] = core.RouterIfaceConfig{
-				Port: ifcfg.Port,
+			logicalID := ifcfg.ID
+			if logicalID == 0 { logicalID = ifcfg.Port }
+			
+			r.RouterInterfaces[logicalID] = core.RouterIfaceConfig{
+				Port:      ifcfg.Port,
+				VLANID:    ifcfg.VLANID,     
 				IPAddress: ifcfg.IPAddress,
 			}
 		}
