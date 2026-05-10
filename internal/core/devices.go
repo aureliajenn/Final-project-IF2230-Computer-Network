@@ -72,7 +72,7 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 		EtherType:      layer2.EtherTypeARP,
 		Payload:        arpReq.ToBytes(),
 	}
-	
+
 	fmt.Printf("[L2: ARP] Host %s broadcasting ARP Request for %s...\n", h.Name, targetIP)
 	outIface.Send(frame.ToBytes())
 }
@@ -236,6 +236,7 @@ type Router struct {
 	*Node
 	RouterInterfaces map[int]RouterIfaceConfig
 	RoutingTable []Route
+	ReceiveHandler func(*Interface, []byte)
 }
 
 func NewRouter(name string) *Router {
@@ -245,4 +246,10 @@ func NewRouter(name string) *Router {
 	}
 	r.Node.Device = r
 	return r
+}
+
+func (r *Router) HandleReceive(iface *Interface, data []byte) {
+	if r.ReceiveHandler != nil {
+		r.ReceiveHandler(iface, data)
+	}
 }
