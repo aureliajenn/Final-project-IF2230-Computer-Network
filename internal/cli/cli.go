@@ -9,6 +9,7 @@ import (
 
 	"magi-system/internal/config"
 	"magi-system/internal/core"
+	"magi-system/internal/layer3"
 )
 
 type CLI struct {
@@ -101,6 +102,9 @@ func (c *CLI) dispatch(line string) bool {
 				if subCmd == "ping" {
 					c.cmdPing(n, subArgs)
 					return false
+				} else if subCmd == "traceroute" || subCmd == "tracert" {
+					c.cmdTraceroute(n, subArgs)
+					return false
 				}
 			}
 		}
@@ -127,6 +131,8 @@ Available commands:
   show   <node>                     Print detailed information about one node
   mac    <switch>                   Print MAC Address Table of a switch
   arp    <host>                     Print ARP Cache of a host
+  <host> ping <ip>                  Send ICMP Echo Request to target IP
+  <host> traceroute <ip>            Trace route to target IP hop-by-hop
   save   [filename]                 Save topology to JSON (default: topology.json)
   load   [filename]                 Load topology from JSON (default: topology.json)
 
@@ -400,7 +406,6 @@ func (c *CLI) cmdArp(args []string) {
 	fmt.Println()
 }
 
-// Dummy ping
 // handles <host> ping <ip>
 func (c *CLI) cmdPing(node *core.Node, args []string) {
 	if len(args) < 1 {
@@ -415,9 +420,32 @@ func (c *CLI) cmdPing(node *core.Node, args []string) {
 		return
 	}
 
-	dummyPayload := []byte("PING_DUMMY")
-	
 	fmt.Printf("\n[CLI] Instructing %s to ping %s...\n", host.Name, targetIP)
-	host.SendIPPacket(targetIP, dummyPayload)
+	layer3.SendPing(host, targetIP, 1) 
 	time.Sleep(300 * time.Millisecond)
+}
+
+func (c *CLI) cmdTraceroute(node *core.Node, args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> traceroute <ip>")
+		return
+	}
+	targetIP := args[0]
+
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	fmt.Printf("\n[CLI] Tracing route to %s from %s (Max 15 hops)...\n", targetIP, host.Name)
+
+	// Mengirim Ping sambil menaikkan batas TTL dari 1 hingga maksimal 15 hop
+	for ttl := uint8(1); ttl <= 15; ttl++ {
+		fmt.Printf("Hop %d: ", ttl)
+		
+		layer3.SendTraceroutePing(host, targetIP, uint16(ttl), ttl)
+		time.Sleep(800 * time.Millisecond)
+	}
+	fmt.Println("Trace complete.")
 }

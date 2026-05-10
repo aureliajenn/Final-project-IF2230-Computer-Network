@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"strconv"
 
 	"magi-system/internal/core"
+	"magi-system/internal/layer3"
 )
 
 type TopologyFile struct {
@@ -43,9 +45,11 @@ type RouterConfig struct {
 }
 
 type RouterIfaceCfg struct {
-	Port int `json:"port"`
+	ID        int    `json:"id"`        
+	Port      int    `json:"port"`      
+	VLANID    int    `json:"vlan_id"`  
 	IPAddress string `json:"ip_address,omitempty"`
-	MAC string `json:"mac,omitempty"`
+	MAC       string `json:"mac,omitempty"`
 }
 
 type RoutingEntryCfg struct {
@@ -331,6 +335,7 @@ func (t *Topology) Load(path string) error {
 		if err := t.AddNode(h.Node); err != nil {
 			return err
 		}
+		layer3.AttachHostHooks(h)
 	}
 
 	for _, cfg := range tf.Switches {
@@ -354,12 +359,18 @@ func (t *Topology) Load(path string) error {
 			if ifcfg.MAC != "" {
 				r.AddInterfaceWithMAC(portName, ifcfg.MAC)
 			} else {
-				if _, err := r.AddInterface(portName); err != nil {
-					return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
+				if r.GetInterface(portName) == nil { 
+					if _, err := r.AddInterface(portName); err != nil {
+						return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
+					}
 				}
 			}
-			r.RouterInterfaces[ifcfg.Port] = core.RouterIfaceConfig{
-				Port: ifcfg.Port,
+			logicalID := ifcfg.ID
+			if logicalID == 0 { logicalID = ifcfg.Port }
+			
+			r.RouterInterfaces[logicalID] = core.RouterIfaceConfig{
+				Port:      ifcfg.Port,
+				VLANID:    ifcfg.VLANID,     
 				IPAddress: ifcfg.IPAddress,
 			}
 		}
@@ -373,6 +384,21 @@ func (t *Topology) Load(path string) error {
 		if err := t.AddNode(r.Node); err != nil {
 			return err
 		}
+		layer3.AttachRouterHooks(r, layer3.RouterHooks{
+			OnForward: func(event layer3.RouterHookEvent) {
+				event.Router.ForwardIPPacket(
+					event.Result.OutInterface,
+					event.Result.NextHopIP,
+					event.Result.Packet.ToBytes(),
+				)
+			},
+			OnTTLExpired: func(event layer3.RouterHookEvent) {
+				handleICMPError(event, "TTL")
+			},
+			OnNoRoute: func(event layer3.RouterHookEvent) {
+				handleICMPError(event, "NOROUTE")
+			},
+		})
 	}
 
 	for i, lcfg := range tf.Links {
@@ -412,4 +438,78 @@ func sortStrings(ss []string) {
 			ss[j], ss[j-1] = ss[j-1], ss[j]
 		}
 	}
+}
+
+func handleICMPError(event layer3.RouterHookEvent, errType string) {
+	portNum, _ := strconv.Atoi(event.InInterface.Name)
+	incomingVLAN := 0
+	if event.EthernetFrame.VLANID != nil {
+		incomingVLAN = int(*event.EthernetFrame.VLANID)
+	}
+
+	// 1. Cari IP Router di interface dan VLAN tempat paket masuk sebagai Source IP balasan
+	var routerIP string
+	for _, config := range event.Router.RouterInterfaces {
+		confPort := config.Port
+		if confPort == 0 {
+			confPort = portNum
+		}
+
+		if confPort == portNum && config.VLANID == incomingVLAN {
+			routerIP = strings.Split(config.IPAddress, "/")[0]
+			break
+		}
+	}
+
+	if routerIP == "" {
+		return
+	}
+
+	ipBytes := event.Packet.ToBytes()
+	hdrLen := event.Packet.HeaderLen()
+	origHeader := ipBytes[:hdrLen]
+	origPayload := ipBytes[hdrLen:]
+
+	// 2. Aturan RFC: Jangan membalas pesan yang sudah berupa ICMP Error
+	if event.Packet.Protocol == layer3.ProtocolICMP && len(origPayload) > 0 {
+		icmpType := origPayload[0]
+		if icmpType == layer3.ICMPTypeDestinationUnreachable || icmpType == layer3.ICMPTypeTimeExceeded {
+			return
+		}
+	}
+
+	// 3. Bangun objek ICMP berdasarkan tipe error
+	var icmpMsg *layer3.ICMPMessage
+	if errType == "TTL" {
+		icmpMsg = layer3.NewICMPTimeExceeded(origHeader, origPayload)
+		fmt.Printf("[L3: ICMP] Router %s drop paket (TTL Habis). Mengirim ICMP Time Exceeded ke %s\n", event.Router.Name, event.Packet.SourceIP)
+	} else if errType == "NOROUTE" {
+		icmpMsg = layer3.NewICMPUnreachable(origHeader, origPayload)
+		fmt.Printf("[L3: ICMP] Router %s drop paket (No Route). Mengirim ICMP Dest Unreachable ke %s\n", event.Router.Name, event.Packet.SourceIP)
+	}
+
+	// 4. Bungkus menjadi IP Packet baru
+	errPacket, err := layer3.NewIPPacket(
+		routerIP,              // Source: IP Router
+		event.Packet.SourceIP, // Dest: Pemilik paket asli
+		layer3.ProtocolICMP,
+		layer3.DefaultTTL,
+		icmpMsg.ToBytes(),
+	)
+	if err != nil {
+		return
+	}
+
+	// 5. Rute paket balasan kembali ke asal
+	route, err := layer3.LookupRoute(event.Router, errPacket.DestIP)
+	if err != nil {
+		return 
+	}
+
+	nextHop := route.NextHop
+	if nextHop == "" {
+		nextHop = errPacket.DestIP
+	}
+
+	event.Router.ForwardIPPacket(route.Interface, nextHop, errPacket.ToBytes())
 }

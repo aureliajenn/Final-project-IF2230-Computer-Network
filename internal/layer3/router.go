@@ -295,13 +295,9 @@ func connectedRoute(port int, conf core.RouterIfaceConfig) (core.Route, error) {
 		return core.Route{}, fmt.Errorf("%w: interface %d address %q: %v", ErrInvalidRoute, port, conf.IPAddress, err)
 	}
 
-	outPort := conf.Port
-	if outPort == 0 {
-		outPort = port
-	}
 	return core.Route{
 		Destination: formatCIDR(ip&prefixMask(prefixLen), prefixLen),
-		Interface:   outPort,
+		Interface:   port,
 	}, nil
 }
 
