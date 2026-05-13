@@ -2,10 +2,13 @@ package core
 
 import (
 	"fmt"
+	"math/rand"
 	"strconv"
 	"strings"
+	"sync"
 
 	"magi-system/internal/layer2"
+	"magi-system/internal/layer4"
 )
 
 type Host struct {
@@ -16,6 +19,10 @@ type Host struct {
 	PacketQueue map[string][][]byte
 
 	OnReceiveIPv4 func(host *Host, payload []byte)
+	portRegistry map[uint16]bool 
+	portHandlers map[uint16]func([]byte, string)
+	nextRandomPort uint16 
+	portMutex sync.Mutex         
 }
 
 func NewHost(name string) *Host {
@@ -23,6 +30,9 @@ func NewHost(name string) *Host {
 		Node: NewNode(name, NodeTypeHost),
 		ARPCache: make(map[string]string),
 		PacketQueue: make(map[string][][]byte),
+		portRegistry: make(map[uint16]bool),
+		portHandlers: make(map[uint16]func([]byte, string)),
+		nextRandomPort: uint16(10000 + rand.Intn(1000)),
 	}
 	h.Node.Device = h
 	return h
@@ -30,6 +40,95 @@ func NewHost(name string) *Host {
 
 func (h *Host) cleanIP() string {
 	return strings.Split(h.IPAddress, "/")[0]
+}
+
+// processes an incoming UDP segment
+func (h *Host) ReceiveUDP(segment *layer4.UDPSegment, srcIP string) error {
+	dstIP := h.cleanIP()
+	if !segment.ValidateChecksum(srcIP, dstIP) {
+		fmt.Printf("[UDP] %s: Checksum validation failed for packet from %s:%d\n",
+			h.Name, srcIP, segment.SourcePort)
+		return fmt.Errorf("UDP checksum validation failed")
+	}
+
+	fmt.Printf("[UDP] %s received from %s:%d -> :%d (%d bytes)\n",
+		h.Name, srcIP, segment.SourcePort, segment.DestinationPort, len(segment.Payload))
+
+	h.portMutex.Lock()
+	handler, exists := h.portHandlers[segment.DestinationPort]
+	h.portMutex.Unlock()
+
+	if !exists {
+		fmt.Printf("[UDP] %s: No handler bound to port %d, packet dropped\n",
+			h.Name, segment.DestinationPort)
+		return fmt.Errorf("no handler for port %d", segment.DestinationPort)
+	}
+
+	handler(segment.Payload, srcIP)
+	return nil
+}
+
+// allocates a random ephemeral port (10000-65535) that's not in use
+func (h *Host) AllocatePort() uint16 {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+
+	const maxAttempts = 100
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if h.nextRandomPort < 10000 {
+			h.nextRandomPort = 10000
+		}
+
+		port := h.nextRandomPort
+		h.nextRandomPort++
+
+		if !h.portRegistry[port] {
+			h.portRegistry[port] = true
+			return port
+		}
+	}
+
+	for port := uint16(10000); port < 65535; port++ {
+		if !h.portRegistry[port] {
+			h.portRegistry[port] = true
+			h.nextRandomPort = port + 1
+			return port
+		}
+	}
+
+	panic("no available UDP ports")
+}
+
+// binds a handler function to a specific port
+func (h *Host) BindPort(port uint16, handler func([]byte, string)) error {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+
+	if h.portRegistry[port] {
+		return fmt.Errorf("port %d already in use", port)
+	}
+
+	h.portRegistry[port] = true
+	h.portHandlers[port] = handler
+
+	fmt.Printf("[UDP] %s: Bound to port %d\n", h.Name, port)
+	return nil
+}
+
+// releases a port and removes its handler
+func (h *Host) UnbindPort(port uint16) error {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+
+	if !h.portRegistry[port] {
+		return fmt.Errorf("port %d is not bound", port)
+	}
+
+	delete(h.portRegistry, port)
+	delete(h.portHandlers, port)
+
+	fmt.Printf("[UDP] %s: Unbound port %d\n", h.Name, port)
+	return nil
 }
 
 // Dipanggil oleh layer 3 saat ingin mengirim data
