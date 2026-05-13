@@ -84,3 +84,66 @@ func parseIPv4(ip string) ([4]byte, error) {
  
 	return result, nil
 }
+
+ 
+// implements Internet Checksum algorithm (RFC 1071)
+func computeInternetChecksum(data []byte) uint16 {
+	var sum uint32
+	// Sum all 16-bit words
+	for i := 0; i+1 < len(data); i += 2 {
+		sum += uint32(data[i])<<8 | uint32(data[i+1])
+	}
+	// Add odd byte if exists
+	if len(data)%2 == 1 {
+		sum += uint32(data[len(data)-1]) << 8
+	}
+ 
+	// Fold 32-bit sum to 16-bit
+	for sum>>16 != 0 {
+		sum = (sum & 0xFFFF) + (sum >> 16)
+	}
+ 
+	return ^uint16(sum)
+}
+
+
+// computes UDP checksum including the pseudo-header
+func (u *UDPSegment) CalculateChecksum(srcIP, dstIP string) (uint16, error) {
+	srcIPBytes, err := parseIPv4(srcIP)
+	if err != nil {
+		return 0, fmt.Errorf("invalid source IP %q: %w", srcIP, err)
+	}
+	dstIPBytes, err := parseIPv4(dstIP)
+	if err != nil {
+		return 0, fmt.Errorf("invalid destination IP %q: %w", dstIP, err)
+	}
+ 
+	// Build pseudo-header
+	pseudoHeader := make([]byte, 12)
+	copy(pseudoHeader[0:4], srcIPBytes[:])
+	copy(pseudoHeader[4:8], dstIPBytes[:])
+	pseudoHeader[8] = 0
+	pseudoHeader[9] = 17
+	binary.BigEndian.PutUint16(pseudoHeader[10:12], u.Length)
+ 
+	// Combine pseudo-header n UDP segment
+	udpBytes := u.ToBytes()
+	binary.BigEndian.PutUint16(udpBytes[6:8], 0)
+
+	checksumData := append(pseudoHeader, udpBytes...)
+	return computeInternetChecksum(checksumData), nil
+}
+ 
+// verifies the UDP checksum
+func (u *UDPSegment) ValidateChecksum(srcIP, dstIP string) bool {
+	if u.Checksum == 0 {
+		return true // Checksum = 0 means checksum wasn't computed
+	}
+ 
+	calculated, err := u.CalculateChecksum(srcIP, dstIP)
+	if err != nil {
+		return false
+	}
+ 
+	return u.Checksum == calculated
+}
