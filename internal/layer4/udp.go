@@ -3,6 +3,7 @@ package layer4
 import (
 	"encoding/binary"
 	"fmt"
+	"errors"
 )
 
 type UDPSegment struct {
@@ -62,4 +63,24 @@ func (u *UDPSegment) FromBytes(data []byte) error {
 	u.Payload = make([]byte, payloadLen)
 	copy(u.Payload, data[UDPHeaderLen:UDPHeaderLen+payloadLen])
 	return nil
+}
+
+// converts a dotted-decimal IP string to a 4-byte array
+func parseIPv4(ip string) ([4]byte, error) {
+	var result [4]byte
+	var octets [4]int
+	
+	n, err := fmt.Sscanf(ip, "%d.%d.%d.%d", &octets[0], &octets[1], &octets[2], &octets[3])
+	if err != nil || n != 4 {
+		return result, errors.New("invalid IPv4 address format")
+	}
+ 
+	for i := 0; i < 4; i++ {
+		if octets[i] < 0 || octets[i] > 255 {
+			return result, fmt.Errorf("invalid octet value: %d", octets[i])
+		}
+		result[i] = byte(octets[i])
+	}
+ 
+	return result, nil
 }
