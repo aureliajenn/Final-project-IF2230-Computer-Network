@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"magi-system/internal/core"
+	"magi-system/internal/layer4"
 )
 
 const (
@@ -220,6 +221,16 @@ func AttachHostHooks(h *core.Host) {
 
 			case ICMPTypeDestinationUnreachable:
 				fmt.Printf("Reply from %s: Destination Net/Host Unreachable\n", ipPacket.SourceIP)
+			}
+		} else if ipPacket.Protocol == ProtocolUDP {
+			segment := &layer4.UDPSegment{}
+			if err := segment.FromBytes(ipPacket.Payload); err != nil {
+				fmt.Printf("[UDP] %s: Failed to parse UDP segment: %v\n", host.Name, err)
+				return
+			}
+
+			if err := host.ReceiveUDP(segment, ipPacket.SourceIP); err != nil {
+				return
 			}
 		} else {
 			fmt.Printf("[L3: IPv4] Host %s menerima paket reguler dari %s\n", host.Name, ipPacket.SourceIP)
