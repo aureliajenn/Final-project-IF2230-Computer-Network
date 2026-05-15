@@ -3,6 +3,7 @@ package layer4
 import (
 	"errors"
 	"fmt"
+	"sort"
 )
 
 const DefaultTCPWindowSize uint16 = 65535
@@ -26,9 +27,15 @@ var (
 	ErrTCPInvalidState          = errors.New("invalid TCP state")
 	ErrTCPUnexpectedSegment     = errors.New("unexpected TCP segment")
 	ErrTCPDataBeforeEstablished = errors.New("cannot send TCP data before ESTABLISHED")
+	ErrTCPChecksumFailed        = errors.New("TCP checksum validation failed")
 )
 
 type TCPSendFunc func(*TCPSegment) error
+
+type ReassemblyItem struct {
+	Seq  uint32
+	Data []byte
+}
 
 type TCPSocket struct {
 	LocalIP    string
@@ -41,6 +48,11 @@ type TCPSocket struct {
 	WindowSize uint16
 
 	SendSegment TCPSendFunc
+
+	ReceiveBuffer    []byte
+	ReassembleBuffer []*ReassemblyItem
+	reassemblyMap    map[uint32][]byte
+	ReceivedSeq      uint32
 }
 
 func NewTCPSocket(localIP string, localPort uint16, send TCPSendFunc) *TCPSocket {
@@ -50,6 +62,11 @@ func NewTCPSocket(localIP string, localPort uint16, send TCPSendFunc) *TCPSocket
 		State:       TCPStateClosed,
 		WindowSize:  DefaultTCPWindowSize,
 		SendSegment: send,
+
+		ReceiveBuffer:    make([]byte, 0),
+		ReassembleBuffer: make([]*ReassemblyItem, 0),
+		reassemblyMap:    make(map[uint32][]byte),
+		ReceivedSeq:      0,
 	}
 }
 
@@ -65,13 +82,12 @@ func (s *TCPSocket) ActiveOpen(remoteIP string, remotePort uint16) error {
 	if s.State != TCPStateClosed {
 		return fmt.Errorf("%w: active open from %s", ErrTCPInvalidState, s.State)
 	}
-
 	s.RemoteIP = remoteIP
 	s.RemotePort = remotePort
+	s.State = TCPStateSynSent
 	if err := s.send(TCPFlagSYN, nil); err != nil {
 		return err
 	}
-	s.State = TCPStateSynSent
 	s.SeqNum++
 	return nil
 }
@@ -84,6 +100,19 @@ func (s *TCPSocket) HandleSegmentFrom(remoteIP string, segment *TCPSegment) erro
 	if segment == nil {
 		return fmt.Errorf("%w: nil segment", ErrTCPUnexpectedSegment)
 	}
+
+	remote := remoteIP
+	if remote == "" {
+		remote = s.RemoteIP
+	}
+	if remote != "" && s.LocalIP != "" {
+		if !segment.ValidateChecksum(remote, s.LocalIP) {
+			fmt.Printf("[TCP] %s:%d <- %s:%d Checksum FAILED, dropping segment\n",
+				s.LocalIP, s.LocalPort, remote, segment.SourcePort)
+			return ErrTCPChecksumFailed
+		}
+	}
+
 	if segment.Flags&TCPFlagRST != 0 {
 		s.State = TCPStateClosed
 		return nil
@@ -92,7 +121,7 @@ func (s *TCPSocket) HandleSegmentFrom(remoteIP string, segment *TCPSegment) erro
 		return fmt.Errorf("%w: segment for port %d, socket bound to %d",
 			ErrTCPUnexpectedSegment, segment.DestinationPort, s.LocalPort)
 	}
-	if s.State != TCPStateListen && s.RemotePort != 0 && segment.SourcePort != s.RemotePort {
+	if s.State != TCPStateListen && s.State != TCPStateCloseWait && s.RemotePort != 0 && segment.SourcePort != s.RemotePort {
 		return fmt.Errorf("%w: segment from port %d, socket connected to %d",
 			ErrTCPUnexpectedSegment, segment.SourcePort, s.RemotePort)
 	}
@@ -115,7 +144,7 @@ func (s *TCPSocket) HandleSegmentFrom(remoteIP string, segment *TCPSegment) erro
 	case TCPStateFinWait2:
 		return s.handleFinWait2(segment)
 	case TCPStateCloseWait:
-		return fmt.Errorf("%w: waiting for local close in %s", ErrTCPUnexpectedSegment, s.State)
+		return s.handleCloseWait(remoteIP, segment)
 	case TCPStateLastAck:
 		return s.handleLastAck(segment)
 	case TCPStateTimeWait:
@@ -140,6 +169,15 @@ func (s *TCPSocket) SendData(payload []byte) error {
 	}
 	s.SeqNum += uint32(len(payload))
 	return nil
+}
+
+func (s *TCPSocket) Read(b []byte) (int, error) {
+	if len(s.ReceiveBuffer) == 0 {
+		return 0, nil
+	}
+	n := copy(b, s.ReceiveBuffer)
+	s.ReceiveBuffer = s.ReceiveBuffer[n:]
+	return n, nil
 }
 
 func (s *TCPSocket) Close() error {
@@ -173,12 +211,26 @@ func (s *TCPSocket) handleListen(remoteIP string, segment *TCPSegment) error {
 	}
 	s.RemotePort = segment.SourcePort
 	s.AckNum = segment.SequenceNumber + 1
+	s.ReceivedSeq = s.AckNum
 
-	if err := s.send(TCPFlagSYN|TCPFlagACK, nil); err != nil {
-		return err
-	}
+	sentSeq := s.SeqNum
 	s.State = TCPStateSynReceived
 	s.SeqNum++
+
+	synack := NewTCPSegment(s.LocalPort, s.RemotePort, sentSeq, s.AckNum, TCPFlagSYN|TCPFlagACK, nil)
+	synack.WindowSize = s.WindowSize
+	if s.LocalIP != "" && s.RemoteIP != "" {
+		cs, err := synack.CalculateChecksum(s.LocalIP, s.RemoteIP)
+		if err != nil {
+			return err
+		}
+		synack.Checksum = cs
+	}
+	if s.SendSegment != nil {
+		if err := s.SendSegment(synack); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -186,12 +238,14 @@ func (s *TCPSocket) handleSynSent(segment *TCPSegment) error {
 	if !hasTCPFlag(segment.Flags, TCPFlagSYN) || !hasTCPFlag(segment.Flags, TCPFlagACK) {
 		return fmt.Errorf("%w: SYN_SENT expected SYN-ACK", ErrTCPUnexpectedSegment)
 	}
-	if segment.AcknowledgmentNumber != s.SeqNum {
-		return fmt.Errorf("%w: SYN-ACK acknowledges %d, expected %d",
-			ErrTCPUnexpectedSegment, segment.AcknowledgmentNumber, s.SeqNum)
+	if segment.AcknowledgmentNumber != s.SeqNum && segment.AcknowledgmentNumber != s.SeqNum+1 {
+		return fmt.Errorf("%w: SYN-ACK acknowledges %d, expected %d or %d",
+			ErrTCPUnexpectedSegment, segment.AcknowledgmentNumber, s.SeqNum, s.SeqNum+1)
 	}
 
 	s.AckNum = segment.SequenceNumber + 1
+	s.ReceivedSeq = s.AckNum
+
 	if err := s.send(TCPFlagACK, nil); err != nil {
 		return err
 	}
@@ -213,13 +267,128 @@ func (s *TCPSocket) handleSynReceived(segment *TCPSegment) error {
 }
 
 func (s *TCPSocket) handleEstablished(segment *TCPSegment) error {
-	if hasTCPFlag(segment.Flags, TCPFlagFIN) {
-		return s.acknowledgeFIN(segment, TCPStateCloseWait)
-	}
-	if len(segment.Payload) > 0 {
+	// Pure ACKs (in response to our sent data) are expected - ignore them
+	if len(segment.Payload) == 0 && !hasTCPFlag(segment.Flags, TCPFlagFIN) {
 		return nil
 	}
+
+	// === HANDLE FIN ===
+	if hasTCPFlag(segment.Flags, TCPFlagFIN) {
+		if len(segment.Payload) > 0 {
+			s.bufferData(segment)
+		}
+		s.AckNum = segment.SequenceNumber + 1
+		s.ReceivedSeq = s.AckNum
+		if err := s.send(TCPFlagACK, nil); err != nil {
+			return err
+		}
+		s.State = TCPStateCloseWait
+		return nil
+	}
+
+	// === HANDLE DATA (PSH) ===
+	if len(segment.Payload) > 0 {
+		s.bufferData(segment)
+		return s.sendACK()
+	}
+
 	return fmt.Errorf("%w: ESTABLISHED expected data or FIN", ErrTCPUnexpectedSegment)
+}
+
+func (s *TCPSocket) bufferData(segment *TCPSegment) {
+	seq := segment.SequenceNumber
+	data := segment.Payload
+	end := seq + uint32(len(data))
+
+	if end <= s.ReceivedSeq {
+		fmt.Printf("[TCP] %s:%d ReceiveBuffer: duplicate segment (seq=%d, len=%d, ReceivedSeq=%d), dropped\n",
+			s.LocalIP, s.LocalPort, seq, len(data), s.ReceivedSeq)
+		return
+	}
+
+	if seq < s.ReceivedSeq {
+		offset := s.ReceivedSeq - seq
+		data = data[offset:]
+		seq = s.ReceivedSeq
+		fmt.Printf("[TCP] %s:%d ReceiveBuffer: partial overlap trimmed (new seq=%d, len=%d)\n",
+			s.LocalIP, s.LocalPort, seq, len(data))
+	}
+
+	if seq == s.ReceivedSeq {
+		s.ReceiveBuffer = append(s.ReceiveBuffer, data...)
+		s.ReceivedSeq = end
+
+		fmt.Printf("[TCP] %s:%d ReceiveBuffer: appended %d bytes in-order (ReceivedSeq now %d, buffer %d bytes)\n",
+			s.LocalIP, s.LocalPort, len(data), s.ReceivedSeq, len(s.ReceiveBuffer))
+
+		s.flushReassemblyBuffer()
+		return
+	}
+
+	if seq > s.ReceivedSeq {
+		fmt.Printf("[TCP] %s:%d ReceiveBuffer: out-of-order segment (seq=%d, expected=%d), queued for reassembly\n",
+			s.LocalIP, s.LocalPort, seq, s.ReceivedSeq)
+
+		// O(1) duplicate check via map
+		if _, exists := s.reassemblyMap[seq]; exists {
+			fmt.Printf("[TCP] %s:%d ReceiveBuffer: duplicate out-of-order (seq=%d), dropped\n",
+				s.LocalIP, s.LocalPort, seq)
+			return
+		}
+
+		s.reassemblyMap[seq] = data
+		s.ReassembleBuffer = append(s.ReassembleBuffer, &ReassemblyItem{
+			Seq:  seq,
+			Data: data,
+		})
+
+		sort.Slice(s.ReassembleBuffer, func(i, j int) bool {
+			return s.ReassembleBuffer[i].Seq < s.ReassembleBuffer[j].Seq
+		})
+	}
+}
+
+func (s *TCPSocket) flushReassemblyBuffer() {
+	for {
+		data, ok := s.reassemblyMap[s.ReceivedSeq]
+		if !ok {
+			break
+		}
+		s.ReceiveBuffer = append(s.ReceiveBuffer, data...)
+		delete(s.reassemblyMap, s.ReceivedSeq)
+		s.ReceivedSeq += uint32(len(data))
+
+		fmt.Printf("[TCP] %s:%d ReceiveBuffer: flushed reassembled segment (seq=%d, %d bytes, ReceivedSeq now %d)\n",
+			s.LocalIP, s.LocalPort, s.ReceivedSeq-uint32(len(data)), len(data), s.ReceivedSeq)
+
+		// Keep slice in sync for backward compat (tests check len)
+		for i, item := range s.ReassembleBuffer {
+			if item.Seq == s.ReceivedSeq-uint32(len(data)) {
+				s.ReassembleBuffer = append(s.ReassembleBuffer[:i], s.ReassembleBuffer[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+func (s *TCPSocket) sendACK() error {
+	s.AckNum = s.ReceivedSeq
+	ack := NewTCPSegment(s.LocalPort, s.RemotePort, s.SeqNum, s.AckNum, TCPFlagACK, nil)
+	ack.WindowSize = s.WindowSize
+
+	if s.LocalIP != "" && s.RemoteIP != "" {
+		checksum, err := ack.CalculateChecksum(s.LocalIP, s.RemoteIP)
+		if err != nil {
+			return err
+		}
+		ack.Checksum = checksum
+	}
+
+	if s.SendSegment != nil {
+		fmt.Printf("[TCP] %s:%d SendACK: ack=%d\n", s.LocalIP, s.LocalPort, s.AckNum)
+		return s.SendSegment(ack)
+	}
+	return nil
 }
 
 func (s *TCPSocket) handleFinWait1(segment *TCPSegment) error {
@@ -230,6 +399,9 @@ func (s *TCPSocket) handleFinWait1(segment *TCPSegment) error {
 		nextState := TCPStateFinWait1
 		if ackedFIN {
 			nextState = TCPStateTimeWait
+		}
+		if len(segment.Payload) > 0 {
+			s.bufferData(segment)
 		}
 		return s.acknowledgeFIN(segment, nextState)
 	}
@@ -244,7 +416,31 @@ func (s *TCPSocket) handleFinWait2(segment *TCPSegment) error {
 	if !hasTCPFlag(segment.Flags, TCPFlagFIN) {
 		return fmt.Errorf("%w: FIN_WAIT_2 expected FIN", ErrTCPUnexpectedSegment)
 	}
+	if len(segment.Payload) > 0 {
+		s.bufferData(segment)
+	}
 	return s.acknowledgeFIN(segment, TCPStateTimeWait)
+}
+
+func (s *TCPSocket) handleCloseWait(remoteIP string, segment *TCPSegment) error {
+	if segment.Flags&TCPFlagSYN != 0 && segment.Flags&TCPFlagACK == 0 {
+		fmt.Printf("[TCP] %s:%d Received new SYN while in CLOSE_WAIT, resetting to LISTEN\n",
+			s.LocalIP, s.LocalPort)
+		sendCb := s.SendSegment
+		s.State = TCPStateClosed
+		s.RemoteIP = ""
+		s.RemotePort = 0
+		s.SeqNum = 0
+		s.AckNum = 0
+		s.ReceivedSeq = 0
+		s.ReceiveBuffer = make([]byte, 0)
+		s.ReassembleBuffer = make([]*ReassemblyItem, 0)
+		s.reassemblyMap = make(map[uint32][]byte)
+		s.SendSegment = sendCb
+		s.State = TCPStateListen
+		return s.handleListen(remoteIP, segment)
+	}
+	return fmt.Errorf("%w: waiting for local close in %s", ErrTCPUnexpectedSegment, s.State)
 }
 
 func (s *TCPSocket) handleLastAck(segment *TCPSegment) error {
@@ -267,7 +463,6 @@ func (s *TCPSocket) acknowledgeFIN(segment *TCPSegment, nextState TCPState) erro
 	s.State = nextState
 	return nil
 }
-
 func (s *TCPSocket) send(flags uint8, payload []byte) error {
 	segment := NewTCPSegment(s.LocalPort, s.RemotePort, s.SeqNum, s.AckNum, flags, payload)
 	segment.WindowSize = s.WindowSize

@@ -22,7 +22,9 @@ type Host struct {
 	portRegistry map[uint16]bool 
 	portHandlers map[uint16]func([]byte, string)
 	nextRandomPort uint16 
-	portMutex sync.Mutex         
+	portMutex sync.Mutex
+
+	TCPSockets map[uint16]*layer4.TCPSocket
 }
 
 func NewHost(name string) *Host {
@@ -33,6 +35,7 @@ func NewHost(name string) *Host {
 		portRegistry: make(map[uint16]bool),
 		portHandlers: make(map[uint16]func([]byte, string)),
 		nextRandomPort: uint16(10000 + rand.Intn(1000)),
+		TCPSockets: make(map[uint16]*layer4.TCPSocket),
 	}
 	h.Node.Device = h
 	return h
@@ -66,6 +69,17 @@ func (h *Host) ReceiveUDP(segment *layer4.UDPSegment, srcIP string) error {
 
 	handler(segment.Payload, srcIP)
 	return nil
+}
+
+// processes an incoming TCP segment
+func (h *Host) ReceiveTCP(segment *layer4.TCPSegment, srcIP string) error {
+	sock, exists := h.TCPSockets[segment.DestinationPort]
+	if !exists {
+		fmt.Printf("[TCP] %s: No socket bound to port %d, packet dropped\n",
+			h.Name, segment.DestinationPort)
+		return fmt.Errorf("no TCP socket for port %d", segment.DestinationPort)
+	}
+	return sock.HandleSegmentFrom(srcIP, segment)
 }
 
 // allocates a random ephemeral port (10000-65535) that's not in use

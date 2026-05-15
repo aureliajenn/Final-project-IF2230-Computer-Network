@@ -336,6 +336,7 @@ func (t *Topology) Load(path string) error {
 			return err
 		}
 		layer3.AttachHostHooks(h)
+		layer3.AttachTCPHostHooks(h)
 	}
 
 	for _, cfg := range tf.Switches {
