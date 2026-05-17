@@ -139,6 +139,25 @@ func NewICMPEchoReply(identifier uint16, sequenceNum uint16, data []byte) *ICMPM
 	}
 }
 
+// sequenceFromICMPErrorPayload extracts the original ICMP Echo sequence number
+// from an ICMP error payload. ICMP errors contain 4 unused bytes, followed by
+// the original IPv4 header and the first 8 bytes of the original payload.
+func sequenceFromICMPErrorPayload(payload []byte) (uint16, bool) {
+	if len(payload) < 32 {
+		return 0, false
+	}
+
+	ihl := int(payload[4]&0x0F) * 4
+	icmpStart := 4 + ihl
+
+	if len(payload) < icmpStart+8 {
+		return 0, false
+	}
+
+	seq := binary.BigEndian.Uint16(payload[icmpStart+6 : icmpStart+8])
+	return seq, true
+}
+
 func SendPing(h *core.Host, targetIP string, seq uint16) {
 	timestamp := time.Now().UnixNano()
 	payload := make([]byte, 8)
@@ -213,13 +232,34 @@ func AttachHostHooks(h *core.Host) {
 				if len(originalData) == 8 {
 					sentTime := int64(binary.BigEndian.Uint64(originalData))
 					rtt := time.Duration(time.Now().UnixNano() - sentTime)
+
+					StoreTraceResult(host, TraceResult{
+						Seq:      seq,
+						SourceIP: ipPacket.SourceIP,
+						Reached:  true,
+						RTT:      rtt,
+					})
+
 					fmt.Printf("64 bytes from %s: icmp_seq=%d ttl=%d time=%v\n", ipPacket.SourceIP, seq, ipPacket.TTL, rtt)
 				}
 				
 			case ICMPTypeTimeExceeded:
+				if seq, ok := sequenceFromICMPErrorPayload(icmpMsg.Payload); ok {
+					StoreTraceResult(host, TraceResult{
+						Seq:      seq,
+						SourceIP: ipPacket.SourceIP,
+					})
+				}
 				fmt.Printf("Reply from %s: Time to live exceeded\n", ipPacket.SourceIP)
 
 			case ICMPTypeDestinationUnreachable:
+				if seq, ok := sequenceFromICMPErrorPayload(icmpMsg.Payload); ok {
+					StoreTraceResult(host, TraceResult{
+						Seq:      seq,
+						SourceIP: ipPacket.SourceIP,
+						Unreach:  true,
+					})
+				}
 				fmt.Printf("Reply from %s: Destination Net/Host Unreachable\n", ipPacket.SourceIP)
 			}
 		} else if ipPacket.Protocol == ProtocolUDP {

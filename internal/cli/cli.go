@@ -454,10 +454,35 @@ func (c *CLI) cmdTraceroute(node *core.Node, args []string) {
 
 	// Mengirim Ping sambil menaikkan batas TTL dari 1 hingga maksimal 15 hop
 	for ttl := uint8(1); ttl <= 15; ttl++ {
-		fmt.Printf("Hop %d: ", ttl)
-		
-		layer3.SendTraceroutePing(host, targetIP, uint16(ttl), ttl)
-		time.Sleep(800 * time.Millisecond)
+		seq := uint16(ttl)
+
+		layer3.BeginTraceProbe(host, seq)
+
+		start := time.Now()
+		layer3.SendTraceroutePing(host, targetIP, seq, ttl)
+		time.Sleep(300 * time.Millisecond)
+
+		result, ok := layer3.GetTraceResult(host, seq)
+		if !ok {
+			fmt.Printf("%2d  *\n", ttl)
+			continue
+		}
+
+		if result.Unreach {
+			fmt.Printf("%2d  %s  unreachable\n", ttl, result.SourceIP)
+			break
+		}
+
+		elapsed := result.RTT
+		if elapsed == 0 {
+			elapsed = time.Since(start)
+		}
+
+		fmt.Printf("%2d  %s  %v\n", ttl, result.SourceIP, elapsed)
+
+		if result.Reached {
+			break
+		}
 	}
 	fmt.Println("Trace complete.")
 }
