@@ -17,6 +17,11 @@ func AttachTCPHostHooks(h *core.Host) {
 			return
 		}
 
+		if !ValidateChecksum(ipPacket) {
+			fmt.Printf("[L3: IPv4] Host %s dropped packet from %s: invalid IPv4 checksum\n", host.Name, ipPacket.SourceIP)
+			return
+		}
+
 		if ipPacket.Protocol == ProtocolTCP {
 			segment := &layer4.TCPSegment{}
 			if err := segment.FromBytes(ipPacket.Payload); err != nil {

@@ -207,6 +207,11 @@ func AttachHostHooks(h *core.Host) {
 		ipPacket, err := FromBytes(payload)
 		if err != nil { return }
 
+		if !ValidateChecksum(ipPacket) {
+			fmt.Printf("[L3: IPv4] Host %s dropped packet from %s: invalid IPv4 checksum\n", host.Name, ipPacket.SourceIP)
+			return
+		}
+
 		if ipPacket.Protocol == ProtocolICMP {
 			icmpMsg := &ICMPMessage{}
 			if err := icmpMsg.FromBytes(ipPacket.Payload); err != nil { return }

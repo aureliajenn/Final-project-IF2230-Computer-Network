@@ -20,6 +20,11 @@ func AttachUDPHostHooks(h *core.Host) {
 			return
 		}
 
+		if !ValidateChecksum(ipPacket) {
+			fmt.Printf("[L3: IPv4] Host %s dropped packet from %s: invalid IPv4 checksum\n", host.Name, ipPacket.SourceIP)
+			return
+		}
+
 		// Handle UDP packets (Protocol = 17)
 		if ipPacket.Protocol == ProtocolUDP {
 			segment := &layer4.UDPSegment{}
