@@ -13,29 +13,29 @@ import (
 
 type Host struct {
 	*Node
-	IPAddress string
+	IPAddress      string
 	DefaultGateway string
-	ARPCache map[string]string
-	PacketQueue map[string][][]byte
+	ARPCache       map[string]string
+	PacketQueue    map[string][][]byte
 
-	OnReceiveIPv4 func(host *Host, payload []byte)
-	portRegistry map[uint16]bool 
-	portHandlers map[uint16]func([]byte, string)
-	nextRandomPort uint16 
-	portMutex sync.Mutex
+	OnReceiveIPv4  func(host *Host, payload []byte)
+	portRegistry   map[uint16]bool
+	portHandlers   map[uint16]func([]byte, string)
+	nextRandomPort uint16
+	portMutex      sync.Mutex
 
 	TCPSockets map[uint16]*layer4.TCPSocket
 }
 
 func NewHost(name string) *Host {
 	h := &Host{
-		Node: NewNode(name, NodeTypeHost),
-		ARPCache: make(map[string]string),
-		PacketQueue: make(map[string][][]byte),
-		portRegistry: make(map[uint16]bool),
-		portHandlers: make(map[uint16]func([]byte, string)),
+		Node:           NewNode(name, NodeTypeHost),
+		ARPCache:       make(map[string]string),
+		PacketQueue:    make(map[string][][]byte),
+		portRegistry:   make(map[uint16]bool),
+		portHandlers:   make(map[uint16]func([]byte, string)),
 		nextRandomPort: uint16(10000 + rand.Intn(1000)),
-		TCPSockets: make(map[uint16]*layer4.TCPSocket),
+		TCPSockets:     make(map[uint16]*layer4.TCPSocket),
 	}
 	h.Node.Device = h
 	return h
@@ -217,15 +217,15 @@ func (h *Host) HandleReceive(iface *Interface, data []byte) {
 
 		// Pastikan ARP memang ditujukan untuk IP Host ini
 		if arp.TargetIP != h.cleanIP() {
-			return 
+			return
 		}
 
 		// Skenario A: Menerima ARP Request dari orang lain
 		if arp.Opcode == layer2.ARPOpcodeRequest {
 			fmt.Printf("[L2: ARP] Host %s received ARP Request from %s, replying with MAC...\n", h.Name, arp.SenderIP)
-			
+
 			h.ARPCache[arp.SenderIP] = arp.SenderMAC
-			
+
 			// Buat balasan
 			reply := &layer2.ARPMessage{
 				Opcode:    layer2.ARPOpcodeReply,
@@ -247,14 +247,14 @@ func (h *Host) HandleReceive(iface *Interface, data []byte) {
 		// Skenario B: Menerima ARP Reply dari target yang dicari
 		if arp.Opcode == layer2.ARPOpcodeReply {
 			fmt.Printf("[L2: ARP] Host %s received ARP Reply: %s is at %s\n", h.Name, arp.SenderIP, arp.SenderMAC)
-			
+
 			// 1. Simpan ke Cache
 			h.ARPCache[arp.SenderIP] = arp.SenderMAC
 
 			// 2. Cek apakah ada antrean yang tertahan untuk IP tersebut
 			if queuedPackets, ok := h.PacketQueue[arp.SenderIP]; ok {
 				fmt.Printf("[L2: ARP] Host %s releasing %d queued packet(s) for %s\n", h.Name, len(queuedPackets), arp.SenderIP)
-				
+
 				for _, payload := range queuedPackets {
 					outFrame := &layer2.EthernetFrame{
 						DestinationMAC: arp.SenderMAC,
@@ -301,17 +301,65 @@ func NewSwitch(name string) *Switch {
 	return s
 }
 
-func (s *Switch) getPortVLAN(portName string) int {
+
+// getPortConfig mengambil konfigurasi VLAN untuk sebuah port switch.
+// Jika port tidak dikonfigurasi eksplisit, port dianggap access port di VLAN 1.
+func (s *Switch) getPortConfig(portName string) VLAN {
 	portNum, err := strconv.Atoi(portName)
 	if err != nil {
-		return 1
+		return VLAN{Mode: "access", VLANID: 1}
 	}
 	for _, v := range s.VLANs {
 		if v.Port == portNum {
-			return v.VLANID
+			v.Mode = strings.ToLower(v.Mode)
+			if v.Mode == "" {
+				v.Mode = "access"
+			}
+			if v.Mode == "access" && v.VLANID == 0 {
+				v.VLANID = 1
+			}
+			return v
 		}
 	}
-	return 1
+	return VLAN{Port: portNum, Mode: "access", VLANID: 1}
+}
+
+// ingressVLAN menentukan VLAN internal dari frame yang masuk.
+// Access port mengklasifikasikan frame untagged memakai VLAN port.
+// Trunk port wajib menerima frame bertag dan memakai tag tersebut sebagai VLAN ID.
+func (s *Switch) ingressVLAN(portName string, frame *layer2.EthernetFrame) (int, bool) {
+	cfg := s.getPortConfig(portName)
+	if cfg.Mode == "trunk" {
+		if frame.VLANID == nil {
+			return 0, false
+		}
+		return int(*frame.VLANID), true
+	}
+
+	if frame.VLANID != nil {
+		return 0, false
+	}
+	return cfg.VLANID, true
+}
+
+// frameForEgress membangun byte frame yang akan keluar dari port tertentu.
+// Frame ke trunk port diberi VLAN tag.
+// Frame ke access port dilepas tag-nya dan hanya dikirim jika VLAN port cocok.
+func (s *Switch) frameForEgress(portName string, vlanID int, frame *layer2.EthernetFrame) []byte {
+	cfg := s.getPortConfig(portName)
+	out := *frame
+
+	if cfg.Mode == "trunk" {
+		tag := uint16(vlanID)
+		out.VLANID = &tag
+	} else {
+		if cfg.VLANID != vlanID {
+			return nil
+		}
+		out.VLANID = nil
+	}
+
+	return out.ToBytes()
 }
 
 func (s *Switch) HandleReceive(iface *Interface, data []byte) {
@@ -322,7 +370,10 @@ func (s *Switch) HandleReceive(iface *Interface, data []byte) {
 	}
 
 	portName := iface.Name
-	vlanID := s.getPortVLAN(portName)
+	vlanID, ok := s.ingressVLAN(portName, frame)
+	if !ok {
+		return
+	}
 
 	// 2. MAC Learning: Catat yang baru saja mengirim data
 	// vlan_id:mac_address
@@ -337,29 +388,36 @@ func (s *Switch) HandleReceive(iface *Interface, data []byte) {
 	if isBroadcast || !isKnown {
 		// FLOODING: Kirim ke semua port di VLAN yang sama, kecuali port asal
 		fmt.Printf("[L2: ETH] Switch %s Flooding frame from Port %s (VLAN %d)\n", s.Name, portName, vlanID)
-		
+
 		for _, otherIface := range s.Interfaces() {
-			if otherIface.Name != portName && s.getPortVLAN(otherIface.Name) == vlanID {
-				otherIface.Send(data)
+			if otherIface.Name == portName {
+				continue
+			}
+			outBytes := s.frameForEgress(otherIface.Name, vlanID, frame)
+			if outBytes != nil {
+				otherIface.Send(outBytes)
 			}
 		}
 	} else {
 		// FORWARDING: Kirim hanya ke port spesifik
-		fmt.Printf("[L2: ETH] Switch %s Forwarding frame from Port %s to Port %s (VLAN %d)\n", s.Name, portName, targetPort, vlanID)		
+		fmt.Printf("[L2: ETH] Switch %s Forwarding frame from Port %s to Port %s (VLAN %d)\n", s.Name, portName, targetPort, vlanID)
 		if targetIface := s.GetInterface(targetPort); targetIface != nil {
-			targetIface.Send(data)
+			outBytes := s.frameForEgress(targetIface.Name, vlanID, frame)
+			if outBytes != nil {
+				targetIface.Send(outBytes)
+			}
 		}
 	}
 }
 
 type Route struct {
 	Destination string
-	NextHop string
-	Interface int
+	NextHop     string
+	Interface   int
 }
 
 type RouterIfaceConfig struct {
-	Port int
+	Port      int
 	VLANID    int
 	IPAddress string
 }
@@ -367,15 +425,15 @@ type RouterIfaceConfig struct {
 type Router struct {
 	*Node
 	RouterInterfaces map[int]RouterIfaceConfig
-	RoutingTable []Route
-	ReceiveHandler func(*Interface, []byte)
+	RoutingTable     []Route
+	ReceiveHandler   func(*Interface, []byte)
 	ARPCache         map[string]string
 	PacketQueue      map[string][][]byte
 }
 
 func NewRouter(name string) *Router {
 	r := &Router{
-		Node: NewNode(name, NodeTypeRouter),
+		Node:             NewNode(name, NodeTypeRouter),
 		RouterInterfaces: make(map[int]RouterIfaceConfig),
 		ARPCache:         make(map[string]string),
 		PacketQueue:      make(map[string][][]byte),
@@ -408,7 +466,7 @@ func (r *Router) HandleReceive(iface *Interface, data []byte) {
 		for _, config := range r.RouterInterfaces {
 			confPort := config.Port
 			if confPort == 0 { confPort = physicalPortNum } 
-			
+
 			if confPort == physicalPortNum && config.VLANID == incomingVLAN {
 				c := config
 				activeSubConfig = &c
@@ -478,7 +536,7 @@ func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []
 
 	physicalPort := subConfig.Port
 	if physicalPort == 0 { physicalPort = outSubIfaceID }
-	
+
 	outIfaceName := strconv.Itoa(physicalPort)
 	outIface := r.GetInterface(outIfaceName)
 	if outIface == nil || !outIface.IsConnected() {
