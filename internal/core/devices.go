@@ -222,8 +222,8 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 			EtherType:      layer2.EtherTypeIPv4,
 			Payload:        payload,
 		}
-		outIface.Send(frame.ToBytes())
 		fmt.Printf("[L2: IPv4] Host %s sending IP packet to %s via %s (Cache Hit: %s)\n", h.Name, targetIP, nextHopIP, targetMAC)
+		outIface.Send(frame.ToBytes())
 		return
 	}
 
@@ -617,10 +617,12 @@ func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []
 			VLANID:         vlanIDPtr,
 			Payload:        payload,
 		}
+		fmt.Printf("[L3: IPv4] Router %s forwarding packet to %s via interface %d (next hop %s)\n", r.Name, nextHopIP, outSubIfaceID, nextHopIP)
 		outIface.Send(frame.ToBytes())
 		return
 	}
 
+	fmt.Printf("[L2: ARP] Router %s queueing IP packet for next hop %s (Cache Miss)\n", r.Name, nextHopIP)
 	r.PacketQueue[nextHopIP] = append(r.PacketQueue[nextHopIP], payload)
 	cleanIP := strings.Split(subConfig.IPAddress, "/")[0]
 	arpReq := &layer2.ARPMessage{
@@ -636,5 +638,6 @@ func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []
 		VLANID:         vlanIDPtr,
 		Payload:        arpReq.ToBytes(),
 	}
+	fmt.Printf("[L2: ARP] Router %s broadcasting ARP Request for %s...\n", r.Name, nextHopIP)
 	outIface.Send(frame.ToBytes())
 }

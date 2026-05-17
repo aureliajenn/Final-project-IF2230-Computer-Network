@@ -174,7 +174,7 @@ func SendPing(h *core.Host, targetIP string, seq uint16) {
 		icmpReq.ToBytes(),
 	)
 	if err != nil {
-		fmt.Printf("Gagal merakit paket Ping: %v\n", err)
+		fmt.Printf("[L3: ICMP] Failed to build ping packet: %v\n", err)
 		return
 	}
 	h.SendIPPacket(targetIP, ipPacket.ToBytes())
@@ -196,7 +196,7 @@ func SendTraceroutePing(h *core.Host, targetIP string, seq uint16, ttl uint8) {
 		icmpReq.ToBytes(),
 	)
 	if err != nil {
-		fmt.Printf("Gagal merakit paket Traceroute: %v\n", err)
+		fmt.Printf("[L3: ICMP] Failed to build traceroute packet: %v\n", err)
 		return
 	}
 	h.SendIPPacket(targetIP, ipPacket.ToBytes())
@@ -278,7 +278,7 @@ func AttachHostHooks(h *core.Host) {
 				return
 			}
 		} else {
-			fmt.Printf("[L3: IPv4] Host %s menerima paket reguler dari %s\n", host.Name, ipPacket.SourceIP)
+			fmt.Printf("[L3: IPv4] Host %s received IPv4 packet from %s\n", host.Name, ipPacket.SourceIP)
 		}
 	}
 }

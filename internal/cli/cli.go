@@ -221,7 +221,7 @@ func (c *CLI) cmdTopology() {
 		return
 	}
 
-	fmt.Printf("\n── Topology: %d node(s), %d link(s) ──\n\n", len(nodes), len(links))
+	fmt.Printf("\n-- Topology: %d node(s), %d link(s) --\n\n", len(nodes), len(links))
 
 	fmt.Println("Nodes:")
 	for _, n := range nodes {
@@ -277,7 +277,7 @@ func (c *CLI) cmdShow(args []string) {
 			if other == iface {
 				other = link.EndpointB
 			}
-			connStatus = fmt.Sprintf("→ %s  (delay %dms)", other.FullName(), link.DelayMs)
+			connStatus = fmt.Sprintf("-> %s  (delay %dms)", other.FullName(), link.DelayMs)
 		}
 		fmt.Printf("    port %-4s  MAC: %s  %s\n", iface.Name, iface.MAC, connStatus)
 	}
