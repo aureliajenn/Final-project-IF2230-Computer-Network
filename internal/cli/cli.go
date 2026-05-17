@@ -86,24 +86,27 @@ func (c *CLI) dispatch(line string) bool {
 	case "load":
 		c.cmdLoad(args)
 
-	case "mac":
-		c.cmdMac(args)
-
-	case "arp":
-		c.cmdArp(args)
-
 	default:
-		// Dummy ping
 		if n := c.topology.GetNode(tokens[0]); n != nil {
 			if len(args) > 0 {
 				subCmd := strings.ToLower(args[0])
 				subArgs := args[1:]
-				
-				if subCmd == "ping" {
+
+				switch subCmd {
+				case "ping":
 					c.cmdPing(n, subArgs)
 					return false
-				} else if subCmd == "traceroute" || subCmd == "tracert" {
+				case "traceroute", "tracert":
 					c.cmdTraceroute(n, subArgs)
+					return false
+				case "mac":
+					c.cmdMac([]string{n.Name})
+					return false
+				case "arp":
+					c.cmdArp([]string{n.Name})
+					return false
+				case "route":
+					c.cmdRoute([]string{n.Name})
 					return false
 				}
 			}
@@ -129,8 +132,9 @@ Available commands:
 
   topology                          Print a summary of the current topology
   show   <node>                     Print detailed information about one node
-  mac    <switch>                   Print MAC Address Table of a switch
-  arp    <host>                     Print ARP Cache of a host
+  <switch> mac                      Print MAC Address Table of a switch
+  <host|router> arp                 Print ARP Cache
+  <router> route                    Print Routing Table
   <host> ping <ip>                  Send ICMP Echo Request to target IP
   <host> traceroute <ip>            Trace route to target IP hop-by-hop
   save   [filename]                 Save topology to JSON (default: topology.json)
@@ -372,10 +376,10 @@ func (c *CLI) cmdMac(args []string) {
 	fmt.Println()
 }
 
-// handles arp <host_name>
+// handles <host|router> arp
 func (c *CLI) cmdArp(args []string) {
 	if len(args) < 1 {
-		fmt.Println("[ERROR] Usage: arp <host_name>")
+		fmt.Println("[ERROR] Usage: <host|router> arp")
 		return
 	}
 	nodeName := args[0]
@@ -385,21 +389,29 @@ func (c *CLI) cmdArp(args []string) {
 		return
 	}
 
-	// Memastikan node yang dipanggil sebuah Host 
-	host, ok := n.Device.(*core.Host)
-	if !ok {
-		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", nodeName)
+	var cache map[string]string
+	var label string
+
+	switch dev := n.Device.(type) {
+	case *core.Host:
+		cache = dev.ARPCache
+		label = "Host"
+	case *core.Router:
+		cache = dev.ARPCache
+		label = "Router"
+	default:
+		fmt.Printf("[ERROR] Node '%s' is not a Host or Router.\n", nodeName)
 		return
 	}
 
-	fmt.Printf("\n  ARP Cache for Host: %s  \n", host.Name)
+	fmt.Printf("\n  ARP Cache for %s: %s  \n", label, n.Name)
 	fmt.Printf("%-18s | %-18s\n", "IP Address", "MAC Address")
 	fmt.Println(strings.Repeat("-", 40))
 	
-	if len(host.ARPCache) == 0 {
+	if len(cache) == 0 {
 		fmt.Println("(empty)")
 	} else {
-		for ip, mac := range host.ARPCache {
+		for ip, mac := range cache {
 			fmt.Printf("%-18s | %-18s\n", ip, mac)
 		}
 	}
@@ -448,4 +460,42 @@ func (c *CLI) cmdTraceroute(node *core.Node, args []string) {
 		time.Sleep(800 * time.Millisecond)
 	}
 	fmt.Println("Trace complete.")
+}
+
+func (c *CLI) cmdRoute(args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <router> route")
+		return
+	}
+
+	nodeName := args[0]
+	n := c.topology.GetNode(nodeName)
+	if n == nil {
+		fmt.Printf("[ERROR] Node '%s' not found.\n", nodeName)
+		return
+	}
+
+	router, ok := n.Device.(*core.Router)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Router.\n", nodeName)
+		return
+	}
+
+	fmt.Printf("\n  Routing Table for Router: %s\n", router.Name)
+	fmt.Printf("%-18s | %-18s | %-9s\n", "Destination", "Next Hop", "Interface")
+	fmt.Println(strings.Repeat("-", 55))
+
+	if len(router.RoutingTable) == 0 {
+		fmt.Println("(empty)")
+	} else {
+		for _, route := range router.RoutingTable {
+			nextHop := route.NextHop
+			if nextHop == "" {
+				nextHop = "direct"
+			}
+			fmt.Printf("%-18s | %-18s | %-9d\n",
+				route.Destination, nextHop, route.Interface)
+		}
+	}
+	fmt.Println()
 }
