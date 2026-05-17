@@ -224,6 +224,8 @@ func (h *Host) HandleReceive(iface *Interface, data []byte) {
 		if arp.Opcode == layer2.ARPOpcodeRequest {
 			fmt.Printf("[L2: ARP] Host %s received ARP Request from %s, replying with MAC...\n", h.Name, arp.SenderIP)
 			
+			h.ARPCache[arp.SenderIP] = arp.SenderMAC
+			
 			// Buat balasan
 			reply := &layer2.ARPMessage{
 				Opcode:    layer2.ARPOpcodeReply,
