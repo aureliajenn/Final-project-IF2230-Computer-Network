@@ -18,6 +18,9 @@ func NewLink(ifaceA, ifaceB *Interface, delayMs int) (*Link, error) {
 	if ifaceA == ifaceB {
 		return nil, fmt.Errorf("cannot link an interface to itself")
 	}
+	if delayMs < 0 {
+		return nil, fmt.Errorf("link delay must be non-negative")
+	}
 	if ifaceA.IsConnected() {
 		return nil, fmt.Errorf("interface %s is already connected", ifaceA.FullName())
 	}
@@ -49,12 +52,11 @@ func (l *Link) Transmit(senderIface *Interface, data []byte) error {
 	buf := make([]byte, len(data))
 	copy(buf, data)
 
-	go func() {
-		if l.DelayMs > 0 {
-			time.Sleep(time.Duration(l.DelayMs) * time.Millisecond)
-		}
-		receiver.Receive(buf)
-	}()
+	if l.DelayMs > 0 {
+		time.Sleep(time.Duration(l.DelayMs) * time.Millisecond)
+	}
+
+	receiver.Receive(buf)
 	return nil
 }
 
