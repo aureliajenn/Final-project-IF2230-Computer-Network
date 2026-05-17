@@ -145,6 +145,55 @@ func (h *Host) UnbindPort(port uint16) error {
 	return nil
 }
 
+func sameSubnetCIDR(localCIDR, targetIP string) bool {
+	ipPart, prefixPart, ok := strings.Cut(localCIDR, "/")
+	if !ok {
+		return false
+	}
+
+	local, ok := ipv4ToUint32(ipPart)
+	if !ok {
+		return false
+	}
+
+	target, ok := ipv4ToUint32(targetIP)
+	if !ok {
+		return false
+	}
+
+	prefixLen, err := strconv.Atoi(prefixPart)
+	if err != nil || prefixLen < 0 || prefixLen > 32 {
+		return false
+	}
+
+	var mask uint32
+	if prefixLen == 0 {
+		mask = 0
+	} else {
+		mask = ^uint32(0) << (32 - prefixLen)
+	}
+
+	return local&mask == target&mask
+}
+
+func ipv4ToUint32(ip string) (uint32, bool) {
+	parts := strings.Split(strings.TrimSpace(ip), ".")
+	if len(parts) != 4 {
+		return 0, false
+	}
+
+	var out uint32
+	for _, part := range parts {
+		value, err := strconv.Atoi(part)
+		if err != nil || value < 0 || value > 255 {
+			return 0, false
+		}
+		out = (out << 8) | uint32(value)
+	}
+
+	return out, true
+}
+
 // Dipanggil oleh layer 3 saat ingin mengirim data
 func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 	ifaces := h.Interfaces()
@@ -154,8 +203,17 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 	}
 	outIface := ifaces[0]
 
+	nextHopIP := targetIP
+	if !sameSubnetCIDR(h.IPAddress, targetIP) {
+		if h.DefaultGateway == "" {
+			fmt.Printf("[L3: IPv4] Host %s has no default gateway for %s\n", h.Name, targetIP)
+			return
+		}
+		nextHopIP = h.DefaultGateway
+	}
+
 	// 1. Cek MAC tujuan sudah ada di ARP Cache
-	targetMAC, exists := h.ARPCache[targetIP]
+	targetMAC, exists := h.ARPCache[nextHopIP]
 	if exists {
 		// Cache HIT! Bungkus ke Ethernet Frame dan kirim.
 		frame := &layer2.EthernetFrame{
@@ -165,13 +223,13 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 			Payload:        payload,
 		}
 		outIface.Send(frame.ToBytes())
-		fmt.Printf("[L2: IPv4] Host %s sending IP packet directly to %s (Cache Hit)\n", h.Name, targetMAC)
+		fmt.Printf("[L2: IPv4] Host %s sending IP packet to %s via %s (Cache Hit: %s)\n", h.Name, targetIP, nextHopIP, targetMAC)
 		return
 	}
 
 	// 2. Cache MISS! Masukkan data ke Queue
-	fmt.Printf("[L2: ARP] Host %s queueing IP packet for %s (Cache Miss)\n", h.Name, targetIP)
-	h.PacketQueue[targetIP] = append(h.PacketQueue[targetIP], payload)
+	fmt.Printf("[L2: ARP] Host %s queueing IP packet for %s via %s (Cache Miss)\n", h.Name, targetIP, nextHopIP)
+	h.PacketQueue[nextHopIP] = append(h.PacketQueue[nextHopIP], payload)
 
 	// 3. Bangun dan kirim pesan ARP Request secara Broadcast
 	arpReq := &layer2.ARPMessage{
@@ -179,7 +237,7 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 		SenderMAC: outIface.MAC,
 		SenderIP:  h.cleanIP(),
 		TargetMAC: "", // Akan diubah jadi nol (00:00:...) oleh ToBytes()
-		TargetIP:  targetIP,
+		TargetIP:  nextHopIP,
 	}
 
 	frame := &layer2.EthernetFrame{
@@ -189,7 +247,7 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 		Payload:        arpReq.ToBytes(),
 	}
 
-	fmt.Printf("[L2: ARP] Host %s broadcasting ARP Request for %s...\n", h.Name, targetIP)
+	fmt.Printf("[L2: ARP] Host %s broadcasting ARP Request for %s...\n", h.Name, nextHopIP)
 	outIface.Send(frame.ToBytes())
 }
 
