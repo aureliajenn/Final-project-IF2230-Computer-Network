@@ -452,10 +452,10 @@ func handleICMPError(event layer3.RouterHookEvent, errType string) {
 	var icmpMsg *layer3.ICMPMessage
 	if errType == "TTL" {
 		icmpMsg = layer3.NewICMPTimeExceeded(origHeader, origPayload)
-		fmt.Printf("[L3: ICMP] Router %s drop paket (TTL Habis). Mengirim ICMP Time Exceeded ke %s\n", event.Router.Name, event.Packet.SourceIP)
+		fmt.Printf("[L3: ICMP] Router %s dropped packet: TTL expired, sending Time Exceeded to %s\n", event.Router.Name, event.Packet.SourceIP)
 	} else if errType == "NOROUTE" {
 		icmpMsg = layer3.NewICMPUnreachable(origHeader, origPayload)
-		fmt.Printf("[L3: ICMP] Router %s drop paket (No Route). Mengirim ICMP Dest Unreachable ke %s\n", event.Router.Name, event.Packet.SourceIP)
+		fmt.Printf("[L3: ICMP] Router %s dropped packet: no route to %s, sending Destination Unreachable to %s\n", event.Router.Name, event.Packet.DestIP, event.Packet.SourceIP)
 	}
 
 	// 4. Bungkus menjadi IP Packet baru
