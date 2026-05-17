@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"encoding/binary"
 
 	"magi-system/internal/core"
 	"magi-system/internal/layer2"
@@ -105,6 +106,10 @@ func HandleRouterReceive(router *core.Router, iface *core.Interface, raw []byte,
 	}
 	if err != nil {
 		return err
+	}
+
+	if routerIP, ok := RouterOwnsIP(router, packet.DestIP); ok {
+		return handleRouterLocalPacket(router, packet, routerIP)
 	}
 
 	result, err := routePacket(router, packet, frame.VLANID)
@@ -354,4 +359,73 @@ func formatCIDR(ip uint32, prefixLen int) string {
 		byte(ip),
 		prefixLen,
 	)
+}
+
+func RouterOwnsIP(router *core.Router, destIP string) (string, bool) {
+	if router == nil {
+		return "", false
+	}
+
+	for _, conf := range router.RouterInterfaces {
+		cleanIP := strings.Split(conf.IPAddress, "/")[0]
+		if cleanIP == destIP {
+			return cleanIP, true
+		}
+	}
+
+	return "", false
+}
+
+func handleRouterLocalPacket(router *core.Router, packet *IPPacket, routerIP string) error {
+	if !ValidateChecksum(packet) {
+		return ErrInvalidIPv4Checksum
+	}
+
+	if packet.Protocol != ProtocolICMP {
+		return nil
+	}
+
+	icmpMsg := &ICMPMessage{}
+	if err := icmpMsg.FromBytes(packet.Payload); err != nil {
+		return err
+	}
+
+	if icmpMsg.Type != ICMPTypeEchoRequest {
+		return nil
+	}
+
+	if len(icmpMsg.Payload) < 4 {
+		return nil
+	}
+
+	identifier := binary.BigEndian.Uint16(icmpMsg.Payload[0:2])
+	seq := binary.BigEndian.Uint16(icmpMsg.Payload[2:4])
+	data := icmpMsg.Payload[4:]
+
+	fmt.Printf("[L3: ICMP] Router %s received Echo Request for %s, replying to %s\n", router.Name, routerIP, packet.SourceIP)
+
+	reply := NewICMPEchoReply(identifier, seq, data)
+	replyIP, err := NewIPPacket(
+		routerIP,
+		packet.SourceIP,
+		ProtocolICMP,
+		DefaultTTL,
+		reply.ToBytes(),
+	)
+	if err != nil {
+		return err
+	}
+
+	route, err := LookupRoute(router, replyIP.DestIP)
+	if err != nil {
+		return err
+	}
+
+	nextHop := route.NextHop
+	if nextHop == "" {
+		nextHop = replyIP.DestIP
+	}
+
+	router.ForwardIPPacket(route.Interface, nextHop, replyIP.ToBytes())
+	return nil
 }
