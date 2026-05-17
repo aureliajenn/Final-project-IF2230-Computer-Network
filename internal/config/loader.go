@@ -22,14 +22,12 @@ type HostConfig struct {
 	Name string `json:"name"`
 	IPAddress string `json:"ip_address,omitempty"`
 	DefaultGateway string `json:"default_gateway,omitempty"`
-	Interfaces []IfaceConfig `json:"interfaces,omitempty"`
 }
 
 type SwitchConfig struct {
 	Name string `json:"name"`
 	NumPorts int `json:"num_ports,omitempty"`
 	VLANs []VLANConfig `json:"vlans,omitempty"`
-	Interfaces []IfaceConfig `json:"interfaces,omitempty"`
 }
 
 type VLANConfig struct {
@@ -49,18 +47,12 @@ type RouterIfaceCfg struct {
 	Port      int    `json:"port"`      
 	VLANID    int    `json:"vlan_id"`  
 	IPAddress string `json:"ip_address,omitempty"`
-	MAC       string `json:"mac,omitempty"`
 }
 
 type RoutingEntryCfg struct {
 	Destination string `json:"destination"`
 	NextHop string `json:"next_hop"`
 	Interface int `json:"interface"`
-}
-
-type IfaceConfig struct {
-	Name string `json:"name"`
-	MAC string `json:"mac"`
 }
 
 type LinkConfig struct {
@@ -250,11 +242,10 @@ func (t *Topology) Save(path string) error {
 	tf := &TopologyFile{}
 
 	for _, n := range t.Nodes() {
-		ifaces := ifaceConfigs(n)
 
 		switch n.Type {
 		case core.NodeTypeHost:
-			hc := HostConfig{Name: n.Name, Interfaces: ifaces}
+			hc := HostConfig{Name: n.Name}
 			if h, ok := n.Device.(*core.Host); ok {
 				hc.IPAddress = h.IPAddress
 				hc.DefaultGateway = h.DefaultGateway
@@ -262,7 +253,7 @@ func (t *Topology) Save(path string) error {
 			tf.Hosts = append(tf.Hosts, hc)
 
 		case core.NodeTypeSwitch:
-			sc := SwitchConfig{Name: n.Name, Interfaces: ifaces}
+			sc := SwitchConfig{Name: n.Name}
 			if s, ok := n.Device.(*core.Switch); ok {
 				sc.NumPorts = s.NumPorts
 				for _, v := range s.VLANs {
@@ -274,20 +265,21 @@ func (t *Topology) Save(path string) error {
 		case core.NodeTypeRouter:
 			rc := RouterConfig{Name: n.Name}
 			if r, ok := n.Device.(*core.Router); ok {
-				for _, iface := range n.Interfaces() {
-					portNum := 0
-					fmt.Sscanf(iface.Name, "%d", &portNum)
-					ri := RouterIfaceCfg{Port: portNum, MAC: iface.MAC}
-					if conf, exists := r.RouterInterfaces[portNum]; exists {
-						ri.IPAddress = conf.IPAddress
+				for id, conf := range r.RouterInterfaces {
+					ri := RouterIfaceCfg{
+						ID:        id,
+						Port:      conf.Port,
+						VLANID:    conf.VLANID,
+						IPAddress: conf.IPAddress,
 					}
 					rc.Interfaces = append(rc.Interfaces, ri)
 				}
+
 				for _, rt := range r.RoutingTable {
 					rc.RoutingTable = append(rc.RoutingTable, RoutingEntryCfg{
 						Destination: rt.Destination,
-						NextHop: rt.NextHop,
-						Interface: rt.Interface,
+						NextHop:     rt.NextHop,
+						Interface:   rt.Interface,
 					})
 				}
 			}
@@ -329,9 +321,6 @@ func (t *Topology) Load(path string) error {
 		h := core.NewHost(cfg.Name)
 		h.IPAddress = cfg.IPAddress
 		h.DefaultGateway = cfg.DefaultGateway
-		for _, ic := range cfg.Interfaces {
-			h.AddInterfaceWithMAC(ic.Name, ic.MAC)
-		}
 		if err := t.AddNode(h.Node); err != nil {
 			return err
 		}
@@ -345,9 +334,6 @@ func (t *Topology) Load(path string) error {
 		for _, v := range cfg.VLANs {
 			s.VLANs = append(s.VLANs, core.VLAN{Port: v.Port, Mode: v.Mode, VLANID: v.VLANID})
 		}
-		for _, ic := range cfg.Interfaces {
-			s.AddInterfaceWithMAC(ic.Name, ic.MAC)
-		}
 		if err := t.AddNode(s.Node); err != nil {
 			return err
 		}
@@ -357,13 +343,9 @@ func (t *Topology) Load(path string) error {
 		r := core.NewRouter(cfg.Name)
 		for _, ifcfg := range cfg.Interfaces {
 			portName := fmt.Sprintf("%d", ifcfg.Port)
-			if ifcfg.MAC != "" {
-				r.AddInterfaceWithMAC(portName, ifcfg.MAC)
-			} else {
-				if r.GetInterface(portName) == nil { 
-					if _, err := r.AddInterface(portName); err != nil {
-						return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
-					}
+			if r.GetInterface(portName) == nil { 
+				if _, err := r.AddInterface(portName); err != nil {
+					return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
 				}
 			}
 			logicalID := ifcfg.ID
@@ -418,19 +400,6 @@ func (t *Topology) Load(path string) error {
 		t.links = append(t.links, link)
 	}
 	return nil
-}
-
-
-func ifaceConfigs(n *core.Node) []IfaceConfig {
-	ifaces := n.Interfaces()
-	if len(ifaces) == 0 {
-		return nil
-	}
-	out := make([]IfaceConfig, len(ifaces))
-	for i, iface := range ifaces {
-		out[i] = IfaceConfig{Name: iface.Name, MAC: iface.MAC}
-	}
-	return out
 }
 
 func sortStrings(ss []string) {
