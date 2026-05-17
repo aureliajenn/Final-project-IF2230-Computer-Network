@@ -67,3 +67,61 @@ func SendTCPPacket(h *core.Host, dstIP string, srcPort, dstPort uint16, segment 
 	return nil
 }
 
+func ListenTCP(h *core.Host, port uint16) (*layer4.TCPSocket, error) {
+	localIP := strings.Split(h.IPAddress, "/")[0]
+	if localIP == "" {
+		return nil, fmt.Errorf("host %s has no IP address", h.Name)
+	}
+
+	if existing, ok := h.TCPSockets[port]; ok {
+		return existing, nil
+	}
+
+	var sock *layer4.TCPSocket
+	sock = layer4.NewTCPSocket(localIP, port, func(segment *layer4.TCPSegment) error {
+		if sock.RemoteIP == "" {
+			return fmt.Errorf("TCP listener %s:%d has no remote IP", localIP, port)
+		}
+		return SendTCPPacket(h, sock.RemoteIP, segment.SourcePort, segment.DestinationPort, segment)
+	})
+
+	if err := sock.Listen(); err != nil {
+		return nil, err
+	}
+
+	h.TCPSockets[port] = sock
+	fmt.Printf("[TCP] Host %s listening on %s:%d\n", h.Name, localIP, port)
+	return sock, nil
+}
+
+func TCPConnect(client *core.Host, remoteIP string, remotePort uint16) (*layer4.TCPSocket, error) {
+	localIP := strings.Split(client.IPAddress, "/")[0]
+	if localIP == "" {
+		return nil, fmt.Errorf("host %s has no IP address", client.Name)
+	}
+
+	localPort := client.AllocatePort()
+
+	var sock *layer4.TCPSocket
+	sock = layer4.NewTCPSocket(localIP, localPort, func(segment *layer4.TCPSegment) error {
+		return SendTCPPacket(client, remoteIP, segment.SourcePort, segment.DestinationPort, segment)
+	})
+
+	client.TCPSockets[localPort] = sock
+
+	fmt.Printf("[TCP] Host %s connecting from %s:%d to %s:%d\n",
+		client.Name, localIP, localPort, remoteIP, remotePort)
+
+	if err := sock.ActiveOpen(remoteIP, remotePort); err != nil {
+		delete(client.TCPSockets, localPort)
+		return nil, err
+	}
+
+	if sock.State != layer4.TCPStateEstablished {
+		return sock, fmt.Errorf("TCP handshake did not reach ESTABLISHED (state=%s)", sock.State)
+	}
+
+	fmt.Printf("[TCP] Connection established: %s:%d -> %s:%d\n",
+		localIP, localPort, remoteIP, remotePort)
+	return sock, nil
+}

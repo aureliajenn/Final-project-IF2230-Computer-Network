@@ -4,9 +4,9 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
-	"strconv"
 
 	"magi-system/internal/config"
 	"magi-system/internal/core"
@@ -112,13 +112,13 @@ func (c *CLI) dispatch(line string) bool {
 				case "tcp_connect":
 					c.cmdTCPConnect(n, subArgs)
 					return false
+				}
 			}
 		}
 		fmt.Printf("[ERROR] Unknown command: '%s'. Type 'help' for usage.\n", cmd)
 	}
 	return false
 }
-
 
 func (c *CLI) cmdHelp() {
 	fmt.Print(`
@@ -140,6 +140,7 @@ Available commands:
   <router> route                    Print Routing Table
   <host> ping <ip>                  Send ICMP Echo Request to target IP
   <host> traceroute <ip>            Trace route to target IP hop-by-hop
+  <host> tcp_connect <ip> <port>    Run a TCP 3-way handshake
   save   [filename]                 Save topology to JSON (default: topology.json)
   load   [filename]                 Load topology from JSON (default: topology.json)
 
@@ -300,7 +301,7 @@ func (c *CLI) cmdSave(args []string) {
 	fmt.Printf("[OK] Topology saved to '%s'.\n", path)
 }
 
-//handles load [filename]
+// handles load [filename]
 func (c *CLI) cmdLoad(args []string) {
 	path := "topology.json"
 	if len(args) > 0 {
@@ -363,7 +364,7 @@ func (c *CLI) cmdMac(args []string) {
 	fmt.Printf("-------------------------------------------\n\n")
 	fmt.Printf("%-7s %-17s %s\n", "Vlan", "Mac Address", "Ports")
 	fmt.Printf("%-7s %-17s %s\n", "----", "-----------", "-----")
-	
+
 	if len(sw.MACTable) == 0 {
 		fmt.Println("          (empty)")
 	} else {
@@ -410,7 +411,7 @@ func (c *CLI) cmdArp(args []string) {
 	fmt.Printf("\n  ARP Cache for %s: %s  \n", label, n.Name)
 	fmt.Printf("%-18s | %-18s\n", "IP Address", "MAC Address")
 	fmt.Println(strings.Repeat("-", 40))
-	
+
 	if len(cache) == 0 {
 		fmt.Println("(empty)")
 	} else {
@@ -436,7 +437,7 @@ func (c *CLI) cmdPing(node *core.Node, args []string) {
 	}
 
 	fmt.Printf("\n[CLI] Instructing %s to ping %s...\n", host.Name, targetIP)
-	layer3.SendPing(host, targetIP, 1) 
+	layer3.SendPing(host, targetIP, 1)
 	time.Sleep(300 * time.Millisecond)
 }
 
@@ -547,7 +548,27 @@ func (c *CLI) cmdTCPConnect(node *core.Node, args []string) {
 		return
 	}
 
-	if err := core.TCPConnect(host, targetIP, uint16(port64)); err != nil {
+	if targetHost := c.findHostByIP(targetIP); targetHost != nil {
+		if _, err := layer3.ListenTCP(targetHost, uint16(port64)); err != nil {
+			fmt.Printf("[TCP] Listen failed on %s:%d: %v\n", targetIP, port64, err)
+			return
+		}
+	}
+
+	if _, err := layer3.TCPConnect(host, targetIP, uint16(port64)); err != nil {
 		fmt.Printf("[TCP] Connect failed: %v\n", err)
 	}
+}
+
+func (c *CLI) findHostByIP(ip string) *core.Host {
+	for _, node := range c.topology.Nodes() {
+		host, ok := node.Device.(*core.Host)
+		if !ok {
+			continue
+		}
+		if strings.Split(host.IPAddress, "/")[0] == ip {
+			return host
+		}
+	}
+	return nil
 }
