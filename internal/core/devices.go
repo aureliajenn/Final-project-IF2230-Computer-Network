@@ -201,6 +201,13 @@ func (h *Host) HandleReceive(iface *Interface, data []byte) {
 		return
 	}
 
+	dst := strings.ToLower(frame.DestinationMAC)
+	own := strings.ToLower(iface.MAC)
+
+	if dst != own && !layer2.IsBroadcastMAC(dst) {
+		return
+	}
+
 	// Filter
 	if frame.EtherType == layer2.EtherTypeARP {
 		arp := &layer2.ARPMessage{}
