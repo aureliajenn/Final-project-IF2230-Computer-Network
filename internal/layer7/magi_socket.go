@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"magi-system/internal/core"
+	"magi-system/internal/layer3"
 	"magi-system/internal/layer4"
 )
 
@@ -135,7 +136,74 @@ func (s *MagiSocket) Bind(ip string, port uint16) error {
 	return nil
 }
 
-func (s *MagiSocket) installUDPHandler() {}
+func (s *MagiSocket) installUDPHandler() {
+	s.udpBound = true
+	s.host.SetPortHandlerEx(s.localPort, func(payload []byte, srcIP string, srcPort uint16) {
+		dg := &udpDatagram{
+			data: append([]byte(nil), payload...),
+			sender: MagiAddr{IP: srcIP, Port: srcPort},
+		}
+		select {
+		case s.udpRecvQueue <- dg:
+		default:
+			fmt.Printf("[MagiSocket][UDP] %s:%d recv queue full, dropping datagram\n", s.hostName(), s.localPort)
+		}
+	})
+}
+
+
+//sends a UDP datagram to a destination
+func (s *MagiSocket) SendTo(data []byte, ip string, port uint16) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_DGRAM {
+		return fmt.Errorf("MagiSocket: SendTo() requires SOCK_DGRAM")
+	}
+
+	// Auto-bind ephemeral port if needed
+	if !s.isBound {
+		ephPort := s.host.AllocatePort()
+		s.localIP = s.cleanHostIP()
+		s.localPort = ephPort
+		s.isBound = true
+		s.installUDPHandler()
+		fmt.Printf("[MagiSocket][UDP] %s:%d auto-bound ephemeral port\n", s.hostName(), s.localPort)
+	}
+
+	fmt.Printf("[MagiSocket][UDP] %s -> %s:%d sendto %d bytes\n",
+		s.hostName(), ip, port, len(data))
+
+	return layer3.SendUDPPacket(s.host, ip, s.localPort, port, data)
+}
+
+//receives UDP datagram and returns the data along with the sender's address
+func (s *MagiSocket) RecvFrom(bufSize int) ([]byte, MagiAddr, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_DGRAM {
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: RecvFrom() requires SOCK_DGRAM")
+	}
+
+	select {
+	case dg := <-s.udpRecvQueue:
+		data := dg.data
+		if len(data) > bufSize {
+			data = data[:bufSize]
+		}
+		fmt.Printf("[MagiSocket][UDP] %s:%d recvfrom %s %d bytes\n", s.hostName(), s.localPort, dg.sender.String(), len(data))
+		return data, dg.sender, nil
+	default:
+		return nil, MagiAddr{}, nil
+	}
+}
 
 // shuts down the socket (initiate 4-way teardown for tcp/release the bounded port for udp)
 func (s *MagiSocket) Close() error {
