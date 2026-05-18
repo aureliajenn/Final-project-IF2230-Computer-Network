@@ -152,6 +152,110 @@ func (s *MagiSocket) installUDPHandler() {
 }
 
 
+//create an active TCP connection to a remote address (if the socket is not yet bound, an ephemeral port is assigned)
+func (s *MagiSocket) Connect(ip string, port uint16) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_STREAM {
+		return fmt.Errorf("MagiSocket: Connect() requires SOCK_STREAM")
+	}
+	if s.isConnected {
+		return fmt.Errorf("MagiSocket: socket already connected")
+	}
+
+	localIP := s.cleanHostIP()
+
+	//auto-bound ephemeral port if not yet bound
+	if !s.isBound {
+		ephPort := s.host.AllocatePort()
+		s.localIP = localIP
+		s.localPort = ephPort
+		s.isBound = true
+		fmt.Printf("[MagiSocket][TCP] %s:%d auto-bound ephemeral port\n", s.hostName(), s.localPort)
+	}
+
+	sock := layer4.NewTCPSocket(localIP, s.localPort, func(segment *layer4.TCPSegment) error {
+		return layer3.SendTCPPacket(s.host, ip, segment.SourcePort, segment.DestinationPort, segment)
+	})
+
+	s.host.TCPSockets[s.localPort] = sock
+	fmt.Printf("[MagiSocket][TCP] %s:%d connecting to %s:%d\n", s.hostName(), s.localPort, ip, port)
+
+	if err := sock.ActiveOpen(ip, port); err != nil {
+		delete(s.host.TCPSockets, s.localPort)
+		return fmt.Errorf("MagiSocket: connect failed: %w", err)
+	}
+
+	if sock.State != layer4.TCPStateEstablished {
+		return fmt.Errorf("MagiSocket: handshake did not reach ESTABLISHED (state=%s)", sock.State)
+	}
+
+	s.tcpSocket = sock
+	s.isConnected = true
+
+	fmt.Printf("[MagiSocket][TCP] %s:%d connected to %s:%d (ESTABLISHED)\n",
+		s.hostName(), s.localPort, ip, port)
+	return nil
+}
+
+//transmits data over an established TCP connection
+func (s *MagiSocket) Send(data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_STREAM {
+		return fmt.Errorf("MagiSocket: Send() requires SOCK_STREAM")
+	}
+	if s.tcpSocket == nil || s.tcpSocket.State != layer4.TCPStateEstablished {
+		return fmt.Errorf("MagiSocket: cannot Send(), not ESTABLISHED")
+	}
+
+	fmt.Printf("[MagiSocket][TCP] %s -> %s:%d send %d bytes\n", s.hostName(), s.tcpSocket.RemoteIP, s.tcpSocket.RemotePort, len(data))
+
+	return s.tcpSocket.SendData(data)
+}
+
+
+//reads data from the TCP receive buffer.
+func (s *MagiSocket) Recv(bufSize int) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return nil, fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_STREAM {
+		return nil, fmt.Errorf("MagiSocket: Recv() requires SOCK_STREAM")
+	}
+	if s.tcpSocket == nil {
+		return nil, fmt.Errorf("MagiSocket: no TCP connection")
+	}
+
+	buf := make([]byte, bufSize)
+	n, err := s.tcpSocket.Read(buf)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, nil
+	}
+
+	result := make([]byte, n)
+	copy(result, buf[:n])
+
+	fmt.Printf("[MagiSocket][TCP] %s:%d recv %d bytes\n", s.hostName(), s.localPort, n)
+
+	return result, nil
+}
+
+
 //sends a UDP datagram to a destination
 func (s *MagiSocket) SendTo(data []byte, ip string, port uint16) error {
 	s.mu.Lock()
