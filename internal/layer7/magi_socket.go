@@ -151,6 +151,115 @@ func (s *MagiSocket) installUDPHandler() {
 	})
 }
 
+//marks the socket as a passive listener for incoming TCP connections
+func (s *MagiSocket) Listen(backlog int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_STREAM {
+		return fmt.Errorf("MagiSocket: Listen() requires SOCK_STREAM")
+	}
+	if !s.isBound {
+		return fmt.Errorf("MagiSocket: must Bind() before Listen()")
+	}
+	if s.isListening {
+		return fmt.Errorf("MagiSocket: socket already listening")
+	}
+
+	if backlog <= 0 {
+		backlog = 1
+	}
+	s.backlog = backlog
+	s.pendingConns = make(chan *pendingTCPConn, backlog)
+
+	localIP := s.cleanHostIP()
+
+	var sock *layer4.TCPSocket
+	sock = layer4.NewTCPSocket(localIP, s.localPort, func(segment *layer4.TCPSegment) error {
+		return layer3.SendTCPPacket(s.host, sock.RemoteIP, segment.SourcePort, segment.DestinationPort, segment)
+	})
+
+	if err := sock.Listen(); err != nil {
+		return fmt.Errorf("MagiSocket: TCP listen failed: %w", err)
+	}
+
+	s.tcpSocket = sock
+	s.host.TCPSockets[s.localPort] = sock
+	s.isListening = true
+	s.installListenerHook()
+
+	fmt.Printf("[MagiSocket][TCP] %s:%d listening (backlog=%d)\n", s.hostName(), s.localPort, backlog)
+	return nil
+}
+
+//wraps the listener's TCPSocket.SendSegment so that when the 3-way handshake is done, the connection is queued for Accept().
+func (s *MagiSocket) installListenerHook() {
+	listenerSock := s.tcpSocket
+	harvested := false
+
+	baseSend := func(remoteIP string, segment *layer4.TCPSegment) error {
+		return layer3.SendTCPPacket(s.host, remoteIP, segment.SourcePort, segment.DestinationPort, segment)
+	}
+
+	listenerSock.SendSegment = func(segment *layer4.TCPSegment) error {
+		remoteIP := listenerSock.RemoteIP
+		if err := baseSend(remoteIP, segment); err != nil {
+			return err
+		}
+
+		if !harvested && listenerSock.State == layer4.TCPStateEstablished {
+			harvested = true
+
+			conn := &pendingTCPConn{
+				socket: listenerSock,
+				remote: MagiAddr{IP: remoteIP, Port: listenerSock.RemotePort},
+			}
+
+			select {
+			case s.pendingConns <- conn:
+				fmt.Printf("[MagiSocket][TCP] accepted connection from %s:%d\n", remoteIP, listenerSock.RemotePort)
+			default:
+				fmt.Printf("[MagiSocket][TCP] %s:%d backlog full, dropping connection from %s:%d\n", s.hostName(), s.localPort, remoteIP, listenerSock.RemotePort)
+			}
+		}
+
+		return nil
+	}
+}
+
+//waits for and returns the next incoming TCP connection
+func (s *MagiSocket) Accept() (*MagiSocket, MagiAddr, error) {
+	if s.isClosed {
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_STREAM {
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: Accept() requires SOCK_STREAM")
+	}
+	if !s.isListening {
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: must Listen() before Accept()")
+	}
+
+	select {
+	case conn := <-s.pendingConns:
+		child := &MagiSocket{
+			host: s.host,
+			family: s.family,
+			sockType: SOCK_STREAM,
+			tcpSocket: conn.socket,
+			localIP: s.localIP,
+			localPort: s.localPort,
+			isBound: true,
+			isConnected: true,
+			udpRecvQueue: make(chan *udpDatagram, 1),
+		}
+		return child, conn.remote, nil
+	default:
+		return nil, MagiAddr{}, nil
+	}
+}
 
 //create an active TCP connection to a remote address (if the socket is not yet bound, an ephemeral port is assigned)
 func (s *MagiSocket) Connect(ip string, port uint16) error {
