@@ -21,6 +21,7 @@ type Host struct {
 	OnReceiveIPv4  func(host *Host, payload []byte)
 	portRegistry   map[uint16]bool
 	portHandlers   map[uint16]func([]byte, string)
+	portHandlersEx map[uint16]func([]byte, string, uint16) // (payload, srcIP, srcPort)
 	nextRandomPort uint16
 	portMutex      sync.Mutex
 
@@ -34,6 +35,7 @@ func NewHost(name string) *Host {
 		PacketQueue:    make(map[string][][]byte),
 		portRegistry:   make(map[uint16]bool),
 		portHandlers:   make(map[uint16]func([]byte, string)),
+		portHandlersEx: make(map[uint16]func([]byte, string, uint16)),
 		nextRandomPort: uint16(10000 + rand.Intn(1000)),
 		TCPSockets:     make(map[uint16]*layer4.TCPSocket),
 	}
@@ -58,8 +60,15 @@ func (h *Host) ReceiveUDP(segment *layer4.UDPSegment, srcIP string) error {
 		h.Name, srcIP, segment.SourcePort, segment.DestinationPort, len(segment.Payload))
 
 	h.portMutex.Lock()
+	handlerEx, exExists := h.portHandlersEx[segment.DestinationPort]
 	handler, exists := h.portHandlers[segment.DestinationPort]
 	h.portMutex.Unlock()
+
+	//prefers enhanced handler (with source port) if registered
+	if exExists {
+		handlerEx(segment.Payload, srcIP, segment.SourcePort)
+		return nil
+	}
 
 	if !exists {
 		fmt.Printf("[UDP] %s: No handler bound to port %d, packet dropped\n",
@@ -143,6 +152,62 @@ func (h *Host) UnbindPort(port uint16) error {
 
 	fmt.Printf("[UDP] %s: Unbound port %d\n", h.Name, port)
 	return nil
+}
+
+//returns a reference to the host's port mutex
+func (h *Host) PortMutex() *sync.Mutex {
+	return &h.portMutex
+}
+
+//checks whether a port is currently registered
+func (h *Host) IsPortInUse(port uint16) bool {
+	return h.portRegistry[port]
+}
+
+// marks a port as in-use without assigning a handler
+func (h *Host) ReservePort(port uint16) {
+	h.portRegistry[port] = true
+}
+
+//marks a port as available and removes any handler
+func (h *Host) ReleasePort(port uint16) {
+	delete(h.portRegistry, port)
+	delete(h.portHandlers, port)
+}
+
+//registers the callback for a port
+func (h *Host) SetPortHandler(port uint16, handler func([]byte, string)) {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+	h.portHandlers[port] = handler
+}
+
+//removes the callback for a port
+func (h *Host) RemovePortHandler(port uint16) {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+	delete(h.portHandlers, port)
+}
+
+//returns the handler for a given port
+func (h *Host) GetPortHandler(port uint16) func([]byte, string) {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+	return h.portHandlers[port]
+}
+
+//registers an enhanced UDP handler that also receives the source port
+func (h *Host) SetPortHandlerEx(port uint16, handler func([]byte, string, uint16)) {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+	h.portHandlersEx[port] = handler
+}
+
+//removes the enhanced handler for a port
+func (h *Host) RemovePortHandlerEx(port uint16) {
+	h.portMutex.Lock()
+	defer h.portMutex.Unlock()
+	delete(h.portHandlersEx, port)
 }
 
 func sameSubnetCIDR(localCIDR, targetIP string) bool {
