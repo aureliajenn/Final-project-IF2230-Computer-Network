@@ -93,3 +93,105 @@ func (s *MagiSocket) hostName() string {
 func (s *MagiSocket) cleanHostIP() string {
 	return strings.Split(s.host.IPAddress, "/")[0]
 }
+
+
+//assigns a local IP address and port to this socket.
+func (s *MagiSocket) Bind(ip string, port uint16) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.isBound {
+		return fmt.Errorf("MagiSocket: socket already bound to %s:%d", s.localIP, s.localPort)
+	}
+
+	hostIP := s.cleanHostIP()
+
+	// Allow binding to "0.0.0.0" (any) as well as the host's own IP
+	if ip != "0.0.0.0" && ip != hostIP {
+		return fmt.Errorf("MagiSocket: cannot bind to %s, host IP is %s", ip, hostIP)
+	}
+
+	//cek port availability
+	s.host.PortMutex().Lock()
+	if s.host.IsPortInUse(port) {
+		s.host.PortMutex().Unlock()
+		return fmt.Errorf("MagiSocket: port %d already in use", port)
+	}
+	s.host.ReservePort(port)
+	s.host.PortMutex().Unlock()
+
+	s.localIP = hostIP
+	s.localPort = port
+	s.isBound = true
+
+	if s.sockType == SOCK_DGRAM {
+		s.installUDPHandler()
+	}
+
+	fmt.Printf("[MagiSocket][%s] %s:%d bind OK\n", s.protoLabel(), s.hostName(), s.localPort)
+	return nil
+}
+
+func (s *MagiSocket) installUDPHandler() {}
+
+// shuts down the socket (initiate 4-way teardown for tcp/release the bounded port for udp)
+func (s *MagiSocket) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isClosed {
+		return fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+
+	s.isClosed = true
+
+	if s.sockType == SOCK_STREAM {
+		if s.tcpSocket != nil {
+			state := s.tcpSocket.State
+			if state == layer4.TCPStateEstablished || state == layer4.TCPStateCloseWait {
+				fmt.Printf("[MagiSocket][TCP] %s:%d closing (4-way teardown)\n",
+					s.hostName(), s.localPort)
+				if err := s.tcpSocket.Close(); err != nil {
+					return fmt.Errorf("MagiSocket: TCP close failed: %w", err)
+				}
+			}
+			delete(s.host.TCPSockets, s.localPort)
+		}
+		if s.isBound {
+			s.host.PortMutex().Lock()
+			s.host.ReleasePort(s.localPort)
+			s.host.PortMutex().Unlock()
+		}
+	} else {
+		fmt.Printf("[MagiSocket][UDP] %s:%d closing\n", s.hostName(), s.localPort)
+		if s.isBound {
+			if s.udpBound {
+				s.host.RemovePortHandlerEx(s.localPort)
+			}
+			s.host.PortMutex().Lock()
+			s.host.ReleasePort(s.localPort)
+			s.host.PortMutex().Unlock()
+		}
+	}
+
+	return nil
+}
+
+//returns the current TCP state for TCP sockets or a generic state string
+func (s *MagiSocket) GetState() string {
+	if s.tcpSocket != nil {
+		return string(s.tcpSocket.State)
+	}
+	if s.isClosed {
+		return "CLOSED"
+	}
+	return "UNCONNECTED"
+}
+
+//returns the locally bound address
+func (s *MagiSocket) LocalAddr() MagiAddr {
+	return MagiAddr{IP: s.localIP, Port: s.localPort}
+}
