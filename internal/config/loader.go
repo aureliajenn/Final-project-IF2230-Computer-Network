@@ -67,7 +67,9 @@ type Topology struct {
 }
 
 func NewTopology() *Topology {
-	return &Topology{nodes: make(map[string]*core.Node)}
+	return &Topology{
+		nodes: make(map[string]*core.Node),
+	}
 }
 
 

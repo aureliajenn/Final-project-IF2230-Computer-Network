@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"magi-system/internal/core"
 	"magi-system/internal/layer3"
@@ -30,6 +31,10 @@ type udpDatagram struct {
 	sender MagiAddr
 }
 
+// UDPHandler is a callback for processing incoming UDP datagrams.
+// It receives the payload, source IP, and source port.
+type UDPHandler func(payload []byte, srcIP string, srcPort uint16)
+
 //represents a TCP connection that has completed the three-way handshake on the listener side and is waiting for Accept().
 type pendingTCPConn struct {
 	socket *layer4.TCPSocket
@@ -51,6 +56,8 @@ type MagiSocket struct {
 	backlog      int
 	udpRecvQueue chan *udpDatagram
 	udpBound     bool
+	udpHandler   UDPHandler // optional custom handler; if set, installUDPHandler calls this instead of feeding the queue
+	done         chan struct{} // closed by Close() to unblock RecvFromTimeout/RecvFrom
 
 	mu sync.Mutex
 }
@@ -72,6 +79,7 @@ func NewMagiSocket(host *core.Host, family int, sockType int) (*MagiSocket, erro
 		family: family,
 		sockType: sockType,
 		udpRecvQueue: make(chan *udpDatagram, 256),
+		done:         make(chan struct{}),
 	}
 
 	return s, nil
@@ -136,9 +144,21 @@ func (s *MagiSocket) Bind(ip string, port uint16) error {
 	return nil
 }
 
+// installUDPHandler registers the UDP receive handler on the host via SetPortHandlerEx.
+// This handler runs inside Host.ReceiveUDP → Host.HandleReceive → Interface chain
+// during packet traversal through the simulator. It is NOT called from any MagiSocket method.
+//
+// If a custom handler was set via SetUDPHandler, it is called directly (server pattern:
+// packet is processed synchronously during the receive chain).
+// Otherwise, the datagram is pushed to udpRecvQueue for RecvFrom/RecvFromTimeout
+// (client pattern: packet is read asynchronously from the queue).
 func (s *MagiSocket) installUDPHandler() {
 	s.udpBound = true
 	s.host.SetPortHandlerEx(s.localPort, func(payload []byte, srcIP string, srcPort uint16) {
+		if s.udpHandler != nil {
+			s.udpHandler(payload, srcIP, srcPort)
+			return
+		}
 		dg := &udpDatagram{
 			data: append([]byte(nil), payload...),
 			sender: MagiAddr{IP: srcIP, Port: srcPort},
@@ -149,6 +169,21 @@ func (s *MagiSocket) installUDPHandler() {
 			fmt.Printf("[MagiSocket][UDP] %s:%d recv queue full, dropping datagram\n", s.hostName(), s.localPort)
 		}
 	})
+}
+
+// SetUDPHandler sets a custom handler for incoming UDP datagrams.
+// When set, the handler is called directly from installUDPHandler instead of queueing
+// the datagram. This is used by server-style sockets (DHCP, DNS) that need synchronous
+// inline processing of each packet as it arrives during the simulator's receive chain
+// (Host.ReceiveUDP → Interface → Link → ...).
+//
+// The handler is called with the UDP payload, source IP, and source port. It runs in
+// the same call stack as the packet's traversal through the simulator, so any effects
+// (e.g., calling SendTo to reply) happen before control returns to the sender.
+func (s *MagiSocket) SetUDPHandler(handler UDPHandler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.udpHandler = handler
 }
 
 //marks the socket as a passive listener for incoming TCP connections
@@ -393,17 +428,18 @@ func (s *MagiSocket) SendTo(data []byte, ip string, port uint16) error {
 	return layer3.SendUDPPacket(s.host, ip, s.localPort, port, data)
 }
 
-//receives UDP datagram and returns the data along with the sender's address
+//receives UDP datagram and returns the data along with the sender's address (non-blocking)
 func (s *MagiSocket) RecvFrom(bufSize int) ([]byte, MagiAddr, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.isClosed {
+		s.mu.Unlock()
 		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: operation on closed socket")
 	}
 	if s.sockType != SOCK_DGRAM {
+		s.mu.Unlock()
 		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: RecvFrom() requires SOCK_DGRAM")
 	}
+	s.mu.Unlock()
 
 	select {
 	case dg := <-s.udpRecvQueue:
@@ -413,8 +449,41 @@ func (s *MagiSocket) RecvFrom(bufSize int) ([]byte, MagiAddr, error) {
 		}
 		fmt.Printf("[MagiSocket][UDP] %s:%d recvfrom %s %d bytes\n", s.hostName(), s.localPort, dg.sender.String(), len(data))
 		return data, dg.sender, nil
+	case <-s.done:
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: socket closed while waiting for recv")
 	default:
 		return nil, MagiAddr{}, nil
+	}
+}
+
+// RecvFromTimeout is the blocking counterpart of RecvFrom.
+// It waits up to `timeout` for a UDP datagram, then returns it.
+// Returns a timeout error if no datagram arrives within the duration.
+func (s *MagiSocket) RecvFromTimeout(bufSize int, timeout time.Duration) ([]byte, MagiAddr, error) {
+	// Check state without blocking the queue (release lock before select)
+	s.mu.Lock()
+	if s.isClosed {
+		s.mu.Unlock()
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: operation on closed socket")
+	}
+	if s.sockType != SOCK_DGRAM {
+		s.mu.Unlock()
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: RecvFromTimeout() requires SOCK_DGRAM")
+	}
+	s.mu.Unlock()
+
+	select {
+	case dg := <-s.udpRecvQueue:
+		data := dg.data
+		if len(data) > bufSize {
+			data = data[:bufSize]
+		}
+		fmt.Printf("[MagiSocket][UDP] %s:%d recvfrom %s %d bytes\n", s.hostName(), s.localPort, dg.sender.String(), len(data))
+		return data, dg.sender, nil
+	case <-s.done:
+		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: socket closed while waiting for recv")
+	case <-time.After(timeout):
+		return nil, MagiAddr{}, fmt.Errorf("recvfrom timeout after %v", timeout)
 	}
 }
 
@@ -428,6 +497,7 @@ func (s *MagiSocket) Close() error {
 	}
 
 	s.isClosed = true
+	close(s.done) // unblock any blocked RecvFromTimeout/RecvFrom
 
 	if s.sockType == SOCK_STREAM {
 		if s.tcpSocket != nil {

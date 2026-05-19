@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -11,17 +12,28 @@ import (
 	"magi-system/internal/config"
 	"magi-system/internal/core"
 	"magi-system/internal/layer3"
+	"magi-system/internal/layer7"
 )
 
 type CLI struct {
 	topology *config.Topology
+	services *layer7.ServiceManager
 	reader   *bufio.Reader
 }
 
 func New(topo *config.Topology) *CLI {
 	return &CLI{
 		topology: topo,
+		services: layer7.NewServiceManager(),
 		reader:   bufio.NewReader(os.Stdin),
+	}
+}
+
+func NewWithReader(topo *config.Topology, r io.Reader) *CLI {
+	return &CLI{
+		topology: topo,
+		services: layer7.NewServiceManager(),
+		reader:   bufio.NewReader(r),
 	}
 }
 
@@ -43,14 +55,14 @@ func (c *CLI) Run() {
 			continue
 		}
 
-		if done := c.dispatch(line); done {
+		if done := c.Dispatch(line); done {
 			fmt.Println("[MAGI] Shutting down. Goodbye.")
 			return
 		}
 	}
 }
 
-func (c *CLI) dispatch(line string) bool {
+func (c *CLI) Dispatch(line string) bool {
 	tokens := fields(line)
 	if len(tokens) == 0 {
 		return false
@@ -112,6 +124,21 @@ func (c *CLI) dispatch(line string) bool {
 				case "tcp_connect":
 					c.cmdTCPConnect(n, subArgs)
 					return false
+				case "dhcp_discover":
+					c.cmdDHCPDiscover(n, subArgs)
+					return false
+				case "dhcp_server":
+					c.cmdDHCPServer(n, subArgs)
+					return false
+				case "dns_server":
+					c.cmdDNSServer(n, subArgs)
+					return false
+				case "dns_query":
+					c.cmdDNSQuery(n, subArgs)
+					return false
+				case "dns_record":
+					c.cmdDNSRecord(n, subArgs)
+					return false
 				}
 			}
 		}
@@ -141,6 +168,17 @@ Available commands:
   <host> ping <ip>                  Send ICMP Echo Request to target IP
   <host> traceroute <ip>            Trace route to target IP hop-by-hop
   <host> tcp_connect <ip> <port>    Run a TCP 3-way handshake
+  <host> dhcp_discover [server_ip]  Request IP allocation via DHCP (DORA)
+  <host> dhcp_server start <pool_start> <pool_end> [gateway] [dns]
+                                    Start DHCP server with IP pool
+  <host> dhcp_server stop           Stop DHCP server
+  <host> dns_server start           Start DNS server
+  <host> dns_server stop            Stop DNS server
+  <host> dns_query <domain> <server_ip>
+                                    Resolve a domain name via DNS (A record)
+  <host> dns_record add <domain> <ip>
+                                    Register a DNS A record on this host's DNS server
+  <host> dns_record list            List all DNS records registered on this host
   save   [filename]                 Save topology to JSON (default: topology.json)
   load   [filename]                 Load topology from JSON (default: topology.json)
 
@@ -272,6 +310,20 @@ func (c *CLI) cmdShow(args []string) {
 
 	ifaces := n.Interfaces()
 	fmt.Printf("\n── Node: %s  [%s] ──\n", n.Name, strings.ToUpper(string(n.Type)))
+
+	if host, ok := n.Device.(*core.Host); ok {
+		fmt.Printf("  IP: %s\n", host.IPAddress)
+		if host.DefaultGateway != "" {
+			fmt.Printf("  Gateway: %s\n", host.DefaultGateway)
+		}
+	}
+	if router, ok := n.Device.(*core.Router); ok {
+		for id, cfg := range router.RouterInterfaces {
+			fmt.Printf("  Sub-interface %d: %s (port %d, VLAN %d)\n",
+				id, cfg.IPAddress, cfg.Port, cfg.VLANID)
+		}
+	}
+
 	fmt.Printf("  Interfaces: %d\n", len(ifaces))
 	for _, iface := range ifaces {
 		connStatus := "unplugged"
@@ -571,4 +623,185 @@ func (c *CLI) findHostByIP(ip string) *core.Host {
 		}
 	}
 	return nil
+}
+
+func (c *CLI) cmdDHCPDiscover(node *core.Node, args []string) {
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	serverIP := ""
+	if len(args) > 0 {
+		serverIP = args[0]
+	}
+
+	if serverIP == "" {
+		fmt.Printf("[DHCP] %s: Searching for DHCP server...\n", host.Name)
+		if host.DefaultGateway != "" {
+			serverIP = host.DefaultGateway
+		} else {
+			ifaces := host.Interfaces()
+			if len(ifaces) > 0 && ifaces[0].IsConnected() {
+				serverIP = strings.Split(host.IPAddress, "/")[0]
+			}
+		}
+	}
+
+	assignedIP, err := c.services.RunDHCPDiscover(host, serverIP)
+	if err != nil {
+		fmt.Printf("[ERROR] DHCP Discover failed: %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] %s: Assigned IP %s via DHCP\n", host.Name, assignedIP)
+}
+
+func (c *CLI) cmdDHCPServer(node *core.Node, args []string) {
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> dhcp_server <start|stop> [pool_start] [pool_end] [gateway] [dns]")
+		return
+	}
+
+	action := strings.ToLower(args[0])
+	switch action {
+	case "start":
+		if len(args) < 3 {
+			fmt.Println("[ERROR] Usage: <host> dhcp_server start <pool_start> <pool_end> [gateway] [dns]")
+			return
+		}
+		poolStart := args[1]
+		poolEnd := args[2]
+		gateway := ""
+		dns := ""
+		if len(args) > 3 {
+			gateway = args[3]
+		}
+		if len(args) > 4 {
+			dns = args[4]
+		}
+		if err := c.services.StartDHCPServer(host, poolStart, poolEnd, gateway, dns); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Printf("[OK] DHCP server started on %s (pool: %s - %s)\n", node.Name, poolStart, poolEnd)
+
+	case "stop":
+		if err := c.services.StopDHCPServer(host); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Printf("[OK] DHCP server stopped on %s\n", node.Name)
+
+	default:
+		fmt.Printf("[ERROR] Unknown action '%s'. Use 'start' or 'stop'.\n", action)
+	}
+}
+
+func (c *CLI) cmdDNSServer(node *core.Node, args []string) {
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> dns_server <start|stop>")
+		return
+	}
+
+	action := strings.ToLower(args[0])
+	switch action {
+	case "start":
+		if err := c.services.StartDNSServer(host); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Printf("[OK] DNS server started on %s\n", node.Name)
+
+	case "stop":
+		if err := c.services.StopDNSServer(host); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Printf("[OK] DNS server stopped on %s\n", node.Name)
+
+	default:
+		fmt.Printf("[ERROR] Unknown action '%s'. Use 'start' or 'stop'.\n", action)
+	}
+}
+
+func (c *CLI) cmdDNSQuery(node *core.Node, args []string) {
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> dns_query <domain> [server_ip]")
+		return
+	}
+
+	domain := args[0]
+	serverIP := ""
+	if len(args) > 1 {
+		serverIP = args[1]
+	}
+
+	ip, err := c.services.ResolveDNS(host, domain, serverIP)
+	if err != nil {
+		fmt.Printf("[ERROR] DNS query for %s failed: %v\n", domain, err)
+		return
+	}
+	fmt.Printf("[OK] %s resolves to %s\n", domain, ip)
+}
+
+func (c *CLI) cmdDNSRecord(node *core.Node, args []string) {
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> dns_record <add <domain> <ip>|list>")
+		return
+	}
+
+	action := strings.ToLower(args[0])
+	switch action {
+	case "add":
+		if len(args) < 3 {
+			fmt.Println("[ERROR] Usage: <host> dns_record add <domain> <ip>")
+			return
+		}
+		domain := args[1]
+		ip := args[2]
+		c.services.AddDNSRecord(host, domain, ip)
+		fmt.Printf("[OK] DNS record: %s -> %s registered on %s\n", domain, ip, node.Name)
+
+	case "list":
+		records := c.services.ListDNSRecords(host)
+		if len(records) == 0 {
+			fmt.Printf("[DNS] No DNS records on %s\n", node.Name)
+			return
+		}
+		fmt.Printf("\n  DNS Records on %s:\n", node.Name)
+		fmt.Printf("%-30s | %-18s | %s\n", "Domain", "IP", "TTL")
+		fmt.Println(strings.Repeat("-", 60))
+		for _, r := range records {
+			fmt.Printf("%-30s | %-18s | %d\n", r.Name, r.Value, r.TTL)
+		}
+		fmt.Println()
+
+	default:
+		fmt.Printf("[ERROR] Unknown action '%s'. Use 'add' or 'list'.\n", action)
+	}
 }
