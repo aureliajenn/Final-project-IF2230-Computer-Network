@@ -31,8 +31,6 @@ type udpDatagram struct {
 	sender MagiAddr
 }
 
-// UDPHandler is a callback for processing incoming UDP datagrams.
-// It receives the payload, source IP, and source port.
 type UDPHandler func(payload []byte, srcIP string, srcPort uint16)
 
 // represents a TCP connection that has completed the three-way handshake on the listener side and is waiting for Accept().
@@ -57,8 +55,8 @@ type MagiSocket struct {
 	backlog      int
 	udpRecvQueue chan *udpDatagram
 	udpBound     bool
-	udpHandler   UDPHandler    // optional custom handler; if set, installUDPHandler calls this instead of feeding the queue
-	done         chan struct{} // closed by Close() to unblock RecvFromTimeout/RecvFrom
+	udpHandler   UDPHandler
+	done         chan struct{}
 
 	mu sync.Mutex
 }
@@ -145,14 +143,6 @@ func (s *MagiSocket) Bind(ip string, port uint16) error {
 	return nil
 }
 
-// installUDPHandler registers the UDP receive handler on the host via SetPortHandlerEx.
-// This handler runs inside Host.ReceiveUDP → Host.HandleReceive → Interface chain
-// during packet traversal through the simulator. It is NOT called from any MagiSocket method.
-//
-// If a custom handler was set via SetUDPHandler, it is called directly (server pattern:
-// packet is processed synchronously during the receive chain).
-// Otherwise, the datagram is pushed to udpRecvQueue for RecvFrom/RecvFromTimeout
-// (client pattern: packet is read asynchronously from the queue).
 func (s *MagiSocket) installUDPHandler() {
 	s.udpBound = true
 	s.host.SetPortHandlerEx(s.localPort, func(payload []byte, srcIP string, srcPort uint16) {
@@ -172,22 +162,12 @@ func (s *MagiSocket) installUDPHandler() {
 	})
 }
 
-// SetUDPHandler sets a custom handler for incoming UDP datagrams.
-// When set, the handler is called directly from installUDPHandler instead of queueing
-// the datagram. This is used by server-style sockets (DHCP, DNS) that need synchronous
-// inline processing of each packet as it arrives during the simulator's receive chain
-// (Host.ReceiveUDP → Interface → Link → ...).
-//
-// The handler is called with the UDP payload, source IP, and source port. It runs in
-// the same call stack as the packet's traversal through the simulator, so any effects
-// (e.g., calling SendTo to reply) happen before control returns to the sender.
 func (s *MagiSocket) SetUDPHandler(handler UDPHandler) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.udpHandler = handler
 }
 
-// marks the socket as a passive listener for incoming TCP connections
 func (s *MagiSocket) Listen(backlog int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,11 +431,7 @@ func (s *MagiSocket) RecvFrom(bufSize int) ([]byte, MagiAddr, error) {
 	}
 }
 
-// RecvFromTimeout is the blocking counterpart of RecvFrom.
-// It waits up to `timeout` for a UDP datagram, then returns it.
-// Returns a timeout error if no datagram arrives within the duration.
 func (s *MagiSocket) RecvFromTimeout(bufSize int, timeout time.Duration) ([]byte, MagiAddr, error) {
-	// Check state without blocking the queue (release lock before select)
 	s.mu.Lock()
 	if s.isClosed {
 		s.mu.Unlock()
@@ -482,7 +458,7 @@ func (s *MagiSocket) RecvFromTimeout(bufSize int, timeout time.Duration) ([]byte
 	}
 }
 
-// shuts down the socket (initiate 4-way teardown for tcp/release the bounded port for udp)
+// shuts down the socket
 func (s *MagiSocket) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
