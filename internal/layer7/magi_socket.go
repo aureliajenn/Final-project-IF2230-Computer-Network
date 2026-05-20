@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	AF_INET = 2
+	AF_INET     = 2
 	SOCK_STREAM = 1
-	SOCK_DGRAM = 2
+	SOCK_DGRAM  = 2
 )
 
 type MagiAddr struct {
@@ -35,34 +35,35 @@ type udpDatagram struct {
 // It receives the payload, source IP, and source port.
 type UDPHandler func(payload []byte, srcIP string, srcPort uint16)
 
-//represents a TCP connection that has completed the three-way handshake on the listener side and is waiting for Accept().
+// represents a TCP connection that has completed the three-way handshake on the listener side and is waiting for Accept().
 type pendingTCPConn struct {
 	socket *layer4.TCPSocket
 	remote MagiAddr
 }
 
 type MagiSocket struct {
-	host *core.Host
-	family int
-	sockType int
-	tcpSocket *layer4.TCPSocket
-	localIP   string
-	localPort uint16
-	isBound     bool
-	isListening bool
-	isClosed    bool
-	isConnected bool
+	host         *core.Host
+	family       int
+	sockType     int
+	tcpSocket    *layer4.TCPSocket
+	localIP      string
+	localPort    uint16
+	isBound      bool
+	isListening  bool
+	isClosed     bool
+	isConnected  bool
+	ownsPort     bool
 	pendingConns chan *pendingTCPConn
 	backlog      int
 	udpRecvQueue chan *udpDatagram
 	udpBound     bool
-	udpHandler   UDPHandler // optional custom handler; if set, installUDPHandler calls this instead of feeding the queue
+	udpHandler   UDPHandler    // optional custom handler; if set, installUDPHandler calls this instead of feeding the queue
 	done         chan struct{} // closed by Close() to unblock RecvFromTimeout/RecvFrom
 
 	mu sync.Mutex
 }
 
-//creates a new socket bound to the given Host.
+// creates a new socket bound to the given Host.
 func NewMagiSocket(host *core.Host, family int, sockType int) (*MagiSocket, error) {
 	if host == nil {
 		return nil, fmt.Errorf("MagiSocket: host must not be nil")
@@ -75,9 +76,9 @@ func NewMagiSocket(host *core.Host, family int, sockType int) (*MagiSocket, erro
 	}
 
 	s := &MagiSocket{
-		host: host,
-		family: family,
-		sockType: sockType,
+		host:         host,
+		family:       family,
+		sockType:     sockType,
 		udpRecvQueue: make(chan *udpDatagram, 256),
 		done:         make(chan struct{}),
 	}
@@ -85,7 +86,7 @@ func NewMagiSocket(host *core.Host, family int, sockType int) (*MagiSocket, erro
 	return s, nil
 }
 
-//returns "TCP" or "UDP" for logging.
+// returns "TCP" or "UDP" for logging.
 func (s *MagiSocket) protoLabel() string {
 	if s.sockType == SOCK_STREAM {
 		return "TCP"
@@ -103,8 +104,7 @@ func (s *MagiSocket) cleanHostIP() string {
 	return strings.Split(s.host.IPAddress, "/")[0]
 }
 
-
-//assigns a local IP address and port to this socket.
+// assigns a local IP address and port to this socket.
 func (s *MagiSocket) Bind(ip string, port uint16) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -135,6 +135,7 @@ func (s *MagiSocket) Bind(ip string, port uint16) error {
 	s.localIP = hostIP
 	s.localPort = port
 	s.isBound = true
+	s.ownsPort = true
 
 	if s.sockType == SOCK_DGRAM {
 		s.installUDPHandler()
@@ -160,7 +161,7 @@ func (s *MagiSocket) installUDPHandler() {
 			return
 		}
 		dg := &udpDatagram{
-			data: append([]byte(nil), payload...),
+			data:   append([]byte(nil), payload...),
 			sender: MagiAddr{IP: srcIP, Port: srcPort},
 		}
 		select {
@@ -186,7 +187,7 @@ func (s *MagiSocket) SetUDPHandler(handler UDPHandler) {
 	s.udpHandler = handler
 }
 
-//marks the socket as a passive listener for incoming TCP connections
+// marks the socket as a passive listener for incoming TCP connections
 func (s *MagiSocket) Listen(backlog int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -230,10 +231,9 @@ func (s *MagiSocket) Listen(backlog int) error {
 	return nil
 }
 
-//wraps the listener's TCPSocket.SendSegment so that when the 3-way handshake is done, the connection is queued for Accept().
+// wraps the listener's TCPSocket.SendSegment so that when the 3-way handshake is done, the connection is queued for Accept().
 func (s *MagiSocket) installListenerHook() {
 	listenerSock := s.tcpSocket
-	harvested := false
 
 	baseSend := func(remoteIP string, segment *layer4.TCPSegment) error {
 		return layer3.SendTCPPacket(s.host, remoteIP, segment.SourcePort, segment.DestinationPort, segment)
@@ -241,31 +241,26 @@ func (s *MagiSocket) installListenerHook() {
 
 	listenerSock.SendSegment = func(segment *layer4.TCPSegment) error {
 		remoteIP := listenerSock.RemoteIP
-		if err := baseSend(remoteIP, segment); err != nil {
-			return err
+		return baseSend(remoteIP, segment)
+	}
+	listenerSock.OnStateChange = func(sock *layer4.TCPSocket, _ layer4.TCPState, next layer4.TCPState) {
+		if next != layer4.TCPStateEstablished {
+			return
 		}
-
-		if !harvested && listenerSock.State == layer4.TCPStateEstablished {
-			harvested = true
-
-			conn := &pendingTCPConn{
-				socket: listenerSock,
-				remote: MagiAddr{IP: remoteIP, Port: listenerSock.RemotePort},
-			}
-
-			select {
-			case s.pendingConns <- conn:
-				fmt.Printf("[MagiSocket][TCP] accepted connection from %s:%d\n", remoteIP, listenerSock.RemotePort)
-			default:
-				fmt.Printf("[MagiSocket][TCP] %s:%d backlog full, dropping connection from %s:%d\n", s.hostName(), s.localPort, remoteIP, listenerSock.RemotePort)
-			}
+		conn := &pendingTCPConn{
+			socket: sock,
+			remote: MagiAddr{IP: sock.RemoteIP, Port: sock.RemotePort},
 		}
-
-		return nil
+		select {
+		case s.pendingConns <- conn:
+			fmt.Printf("[MagiSocket][TCP] accepted connection from %s:%d\n", sock.RemoteIP, sock.RemotePort)
+		default:
+			fmt.Printf("[MagiSocket][TCP] %s:%d backlog full, dropping connection from %s:%d\n", s.hostName(), s.localPort, sock.RemoteIP, sock.RemotePort)
+		}
 	}
 }
 
-//waits for and returns the next incoming TCP connection
+// waits for and returns the next incoming TCP connection
 func (s *MagiSocket) Accept() (*MagiSocket, MagiAddr, error) {
 	if s.isClosed {
 		return nil, MagiAddr{}, fmt.Errorf("MagiSocket: operation on closed socket")
@@ -280,14 +275,15 @@ func (s *MagiSocket) Accept() (*MagiSocket, MagiAddr, error) {
 	select {
 	case conn := <-s.pendingConns:
 		child := &MagiSocket{
-			host: s.host,
-			family: s.family,
-			sockType: SOCK_STREAM,
-			tcpSocket: conn.socket,
-			localIP: s.localIP,
-			localPort: s.localPort,
-			isBound: true,
-			isConnected: true,
+			host:         s.host,
+			family:       s.family,
+			sockType:     SOCK_STREAM,
+			tcpSocket:    conn.socket,
+			localIP:      s.localIP,
+			localPort:    s.localPort,
+			isBound:      true,
+			isConnected:  true,
+			ownsPort:     false,
 			udpRecvQueue: make(chan *udpDatagram, 1),
 		}
 		return child, conn.remote, nil
@@ -296,7 +292,7 @@ func (s *MagiSocket) Accept() (*MagiSocket, MagiAddr, error) {
 	}
 }
 
-//create an active TCP connection to a remote address (if the socket is not yet bound, an ephemeral port is assigned)
+// create an active TCP connection to a remote address (if the socket is not yet bound, an ephemeral port is assigned)
 func (s *MagiSocket) Connect(ip string, port uint16) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -319,6 +315,7 @@ func (s *MagiSocket) Connect(ip string, port uint16) error {
 		s.localIP = localIP
 		s.localPort = ephPort
 		s.isBound = true
+		s.ownsPort = true
 		fmt.Printf("[MagiSocket][TCP] %s:%d auto-bound ephemeral port\n", s.hostName(), s.localPort)
 	}
 
@@ -346,7 +343,7 @@ func (s *MagiSocket) Connect(ip string, port uint16) error {
 	return nil
 }
 
-//transmits data over an established TCP connection
+// transmits data over an established TCP connection
 func (s *MagiSocket) Send(data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -366,8 +363,7 @@ func (s *MagiSocket) Send(data []byte) error {
 	return s.tcpSocket.SendData(data)
 }
 
-
-//reads data from the TCP receive buffer.
+// reads data from the TCP receive buffer.
 func (s *MagiSocket) Recv(bufSize int) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -399,8 +395,7 @@ func (s *MagiSocket) Recv(bufSize int) ([]byte, error) {
 	return result, nil
 }
 
-
-//sends a UDP datagram to a destination
+// sends a UDP datagram to a destination
 func (s *MagiSocket) SendTo(data []byte, ip string, port uint16) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -428,7 +423,7 @@ func (s *MagiSocket) SendTo(data []byte, ip string, port uint16) error {
 	return layer3.SendUDPPacket(s.host, ip, s.localPort, port, data)
 }
 
-//receives UDP datagram and returns the data along with the sender's address (non-blocking)
+// receives UDP datagram and returns the data along with the sender's address
 func (s *MagiSocket) RecvFrom(bufSize int) ([]byte, MagiAddr, error) {
 	s.mu.Lock()
 	if s.isClosed {
@@ -509,9 +504,11 @@ func (s *MagiSocket) Close() error {
 					return fmt.Errorf("MagiSocket: TCP close failed: %w", err)
 				}
 			}
-			delete(s.host.TCPSockets, s.localPort)
+			if s.ownsPort {
+				delete(s.host.TCPSockets, s.localPort)
+			}
 		}
-		if s.isBound {
+		if s.isBound && s.ownsPort {
 			s.host.PortMutex().Lock()
 			s.host.ReleasePort(s.localPort)
 			s.host.PortMutex().Unlock()
@@ -531,7 +528,7 @@ func (s *MagiSocket) Close() error {
 	return nil
 }
 
-//returns the current TCP state for TCP sockets or a generic state string
+// returns the current TCP state for TCP sockets or a generic state string
 func (s *MagiSocket) GetState() string {
 	if s.tcpSocket != nil {
 		return string(s.tcpSocket.State)
@@ -542,7 +539,7 @@ func (s *MagiSocket) GetState() string {
 	return "UNCONNECTED"
 }
 
-//returns the locally bound address
+// returns the locally bound address
 func (s *MagiSocket) LocalAddr() MagiAddr {
 	return MagiAddr{IP: s.localIP, Port: s.localPort}
 }

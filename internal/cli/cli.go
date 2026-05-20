@@ -16,16 +16,18 @@ import (
 )
 
 type CLI struct {
-	topology *config.Topology
-	services *layer7.ServiceManager
-	reader   *bufio.Reader
+	topology    *config.Topology
+	services    *layer7.ServiceManager
+	reader      *bufio.Reader
+	httpServers map[string]*layer7.HTTPServer
 }
 
 func New(topo *config.Topology) *CLI {
 	return &CLI{
-		topology: topo,
-		services: layer7.NewServiceManager(),
-		reader:   bufio.NewReader(os.Stdin),
+		topology:    topo,
+		services:    layer7.NewServiceManager(),
+		reader:      bufio.NewReader(os.Stdin),
+		httpServers: make(map[string]*layer7.HTTPServer),
 	}
 }
 
@@ -139,6 +141,12 @@ func (c *CLI) Dispatch(line string) bool {
 				case "dns_record":
 					c.cmdDNSRecord(n, subArgs)
 					return false
+				case "http_server":
+					c.cmdHTTPServer(n, subArgs)
+					return false
+				case "http_get":
+					c.cmdHTTPGet(n, subArgs)
+					return false
 				}
 			}
 		}
@@ -179,6 +187,9 @@ Available commands:
   <host> dns_record add <domain> <ip>
                                     Register a DNS A record on this host's DNS server
   <host> dns_record list            List all DNS records registered on this host
+  <host> http_server start [folder] Start a static HTTP server on port 80
+  <host> http_server stop           Stop the host HTTP server
+  <host> http_get <ip-or-url>       Fetch a page over MAGI TCP/HTTP
   save   [filename]                 Save topology to JSON (default: topology.json)
   load   [filename]                 Load topology from JSON (default: topology.json)
 
@@ -359,6 +370,7 @@ func (c *CLI) cmdLoad(args []string) {
 	if len(args) > 0 {
 		path = args[0]
 	}
+	c.stopHTTPServers()
 	if err := c.topology.Load(path); err != nil {
 		fmt.Printf("[ERROR] Load failed: %v\n", err)
 		return
@@ -610,6 +622,120 @@ func (c *CLI) cmdTCPConnect(node *core.Node, args []string) {
 	if _, err := layer3.TCPConnect(host, targetIP, uint16(port64)); err != nil {
 		fmt.Printf("[TCP] Connect failed: %v\n", err)
 	}
+}
+
+func (c *CLI) cmdHTTPServer(node *core.Node, args []string) {
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> http_server <start|stop> [folder]")
+		return
+	}
+
+	switch strings.ToLower(args[0]) {
+	case "start":
+		root := "."
+		if len(args) >= 2 {
+			root = args[1]
+		}
+		if existing := c.httpServers[host.Name]; existing != nil {
+			fmt.Printf("[HTTP] Server already running on %s. Stop it first.\n", host.Name)
+			return
+		}
+		server, err := layer7.StartHTTPServer(host, root)
+		if err != nil {
+			fmt.Printf("[HTTP] Start failed: %v\n", err)
+			return
+		}
+		c.registerHTTPServer(server)
+		fmt.Printf("[HTTP] %s HTTP server started for root %s\n", host.Name, server.Root)
+	case "stop":
+		server := c.httpServers[host.Name]
+		if server == nil {
+			fmt.Printf("[HTTP] No HTTP server running on %s.\n", host.Name)
+			return
+		}
+		if err := server.Stop(); err != nil {
+			fmt.Printf("[HTTP] Stop failed: %v\n", err)
+			return
+		}
+		c.unregisterHTTPServer(server)
+		fmt.Printf("[HTTP] %s HTTP server stopped.\n", host.Name)
+	default:
+		fmt.Println("[ERROR] Usage: <host> http_server <start|stop> [folder]")
+	}
+}
+
+func (c *CLI) cmdHTTPGet(node *core.Node, args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <host> http_get <ip-or-url>")
+		return
+	}
+	host, ok := node.Device.(*core.Host)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Host.\n", node.Name)
+		return
+	}
+
+	resp, err := layer7.HTTPGet(host, args[0], c.pumpHTTPServers)
+	if err != nil {
+		fmt.Printf("[HTTP] GET failed: %v\n", err)
+		return
+	}
+
+	fmt.Printf("\nHTTP/1.1 %d %s\n", resp.StatusCode, resp.Reason)
+	if ct := resp.Headers["content-type"]; ct != "" {
+		fmt.Printf("Content-Type: %s\n", ct)
+	}
+	fmt.Printf("Content-Length: %d\n\n", len(resp.Body))
+	if len(resp.Body) > 0 {
+		fmt.Print(string(resp.Body))
+		if !strings.HasSuffix(string(resp.Body), "\n") {
+			fmt.Println()
+		}
+	}
+}
+
+func (c *CLI) registerHTTPServer(server *layer7.HTTPServer) {
+	c.httpServers[server.Host.Name] = server
+	ip := strings.Split(server.Host.IPAddress, "/")[0]
+	if ip != "" {
+		c.httpServers[ip] = server
+	}
+}
+
+func (c *CLI) unregisterHTTPServer(server *layer7.HTTPServer) {
+	for key, registered := range c.httpServers {
+		if registered == server {
+			delete(c.httpServers, key)
+		}
+	}
+}
+
+func (c *CLI) pumpHTTPServers() {
+	seen := make(map[*layer7.HTTPServer]bool)
+	for _, server := range c.httpServers {
+		if server == nil || seen[server] {
+			continue
+		}
+		seen[server] = true
+		server.HandlePending()
+	}
+}
+
+func (c *CLI) stopHTTPServers() {
+	seen := make(map[*layer7.HTTPServer]bool)
+	for _, server := range c.httpServers {
+		if server == nil || seen[server] {
+			continue
+		}
+		seen[server] = true
+		_ = server.Stop()
+	}
+	c.httpServers = make(map[string]*layer7.HTTPServer)
 }
 
 func (c *CLI) findHostByIP(ip string) *core.Host {

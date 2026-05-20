@@ -32,6 +32,7 @@ var (
 )
 
 type TCPSendFunc func(*TCPSegment) error
+type TCPStateChangeFunc func(*TCPSocket, TCPState, TCPState)
 
 type ReassemblyItem struct {
 	Seq  uint32
@@ -48,7 +49,8 @@ type TCPSocket struct {
 	AckNum     uint32
 	WindowSize uint16
 
-	SendSegment TCPSendFunc
+	SendSegment   TCPSendFunc
+	OnStateChange TCPStateChangeFunc
 
 	ReceiveBuffer    []byte
 	ReassembleBuffer []*ReassemblyItem
@@ -503,6 +505,7 @@ func (s *TCPSocket) setState(next TCPState, reason string) {
 	if s.State == next {
 		return
 	}
+	prev := s.State
 	if reason != "" {
 		fmt.Printf("[TCP] %s:%d state %s -> %s (%s)\n",
 			s.LocalIP, s.LocalPort, s.State, next, reason)
@@ -511,6 +514,9 @@ func (s *TCPSocket) setState(next TCPState, reason string) {
 			s.LocalIP, s.LocalPort, s.State, next)
 	}
 	s.State = next
+	if s.OnStateChange != nil {
+		s.OnStateChange(s, prev, next)
+	}
 }
 
 func (s *TCPSocket) logReceive(remoteIP string, segment *TCPSegment) {
