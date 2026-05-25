@@ -1,0 +1,8 @@
+load acl_topology.json
+R1 acl add 103 10 deny src=192.168.1.10/32 dst=10.0.0.5/32 proto=icmp
+R1 acl add 103 999 permit src=any dst=any proto=any
+R1 acl apply 103 2 out
+R1 acl list
+H1 ping 10.0.0.5
+H1 tcp_connect 10.0.0.5 80
+quit

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"sort"
 
 	"magi-system/internal/config"
 	"magi-system/internal/core"
@@ -148,6 +149,9 @@ func (c *CLI) Dispatch(line string) bool {
 				case "http_get":
 					c.cmdHTTPGet(n, subArgs)
 					return false
+				case "acl":
+					c.cmdACL(n, subArgs)
+					return false
 				}
 			}
 		}
@@ -191,6 +195,13 @@ Available commands:
   <host> http_get <ip-or-url>       Fetch a page over MAGI TCP/HTTP
   save   [filename]                 Save topology to JSON (default: topology.json)
   load   [filename]                 Load topology from JSON (default: topology.json)
+
+  <router> acl add <id> <seq> <permit|deny> [src=<cidr|any>] [dst=<cidr|any>] [proto=<any|icmp|tcp|udp>] [sport=<port|any>] [dport=<port|any>]
+  <router> acl apply <id> <interface> <in|out>
+  <router> acl unapply <interface> <in|out>
+  <router> acl remove <id> <seq>
+  <router> acl clear <id>
+  <router> acl list
 
   help                              Show this message
   exit / quit                       Quit the simulator
@@ -1211,4 +1222,338 @@ func (c *CLI) cmdDNSRecord(node *core.Node, args []string) {
 	default:
 		fmt.Printf("[ERROR] Unknown action '%s'. Use 'add' or 'list'.\n", action)
 	}
+}
+
+func (c *CLI) cmdACL(node *core.Node, args []string) {
+	router, ok := node.Device.(*core.Router)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Router.\n", node.Name)
+		return
+	}
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <router> acl <add|apply|unapply|remove|clear|list> ...")
+		return
+	}
+
+	switch strings.ToLower(args[0]) {
+	case "add":
+		c.cmdACLAdd(router, args[1:])
+	case "apply":
+		c.cmdACLApply(router, args[1:])
+	case "unapply":
+		c.cmdACLUnapply(router, args[1:])
+	case "remove":
+		c.cmdACLRemove(router, args[1:])
+	case "clear":
+		c.cmdACLClear(router, args[1:])
+	case "list":
+		c.cmdACLList(router)
+	default:
+		fmt.Println("[ERROR] Usage: <router> acl <add|apply|unapply|remove|clear|list> ...")
+	}
+}
+
+func (c *CLI) cmdACLAdd(router *core.Router, args []string) {
+	if len(args) < 3 {
+		fmt.Println("[ERROR] Usage: <router> acl add <id> <seq> <permit|deny> [src=...] [dst=...] [proto=...] [sport=...] [dport=...]")
+		return
+	}
+
+	aclID, err := parsePositiveInt(args[0], "ACL id")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	seq, err := parsePositiveInt(args[1], "ACL sequence")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+
+	action, err := parseACLAction(args[2])
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+
+	rule := core.ACLRule{
+		ACLID:    aclID,
+		Seq:      seq,
+		Action:   action,
+		SrcCIDR:  "any",
+		DstCIDR:  "any",
+		Protocol: "any",
+	}
+
+	for _, opt := range args[3:] {
+		if err := applyACLRuleOption(&rule, opt); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+	}
+
+	if (rule.SourcePort != nil || rule.DestPort != nil) &&
+		rule.Protocol != "tcp" && rule.Protocol != "udp" {
+		fmt.Println("[ERROR] sport/dport require proto=tcp or proto=udp")
+		return
+	}
+
+	router.AddACLRule(rule)
+	fmt.Printf("[OK] ACL %d seq %d %s added on %s.\n", aclID, seq, action, router.Name)
+}
+
+func (c *CLI) cmdACLApply(router *core.Router, args []string) {
+	if len(args) != 3 {
+		fmt.Println("[ERROR] Usage: <router> acl apply <id> <interface> <in|out>")
+		return
+	}
+
+	aclID, err := parsePositiveInt(args[0], "ACL id")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	iface, err := parsePositiveInt(args[1], "interface")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	dir, err := parseACLDirection(args[2])
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+
+	if err := router.ApplyACL(aclID, iface, dir); err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Applied ACL %d to %s interface %d %s.\n", aclID, router.Name, iface, dir)
+}
+
+func (c *CLI) cmdACLUnapply(router *core.Router, args []string) {
+	if len(args) != 2 {
+		fmt.Println("[ERROR] Usage: <router> acl unapply <interface> <in|out>")
+		return
+	}
+
+	iface, err := parsePositiveInt(args[0], "interface")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	dir, err := parseACLDirection(args[1])
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+
+	if err := router.UnapplyACL(iface, dir); err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Unapplied ACL from %s interface %d %s.\n", router.Name, iface, dir)
+}
+
+func (c *CLI) cmdACLRemove(router *core.Router, args []string) {
+	if len(args) != 2 {
+		fmt.Println("[ERROR] Usage: <router> acl remove <id> <seq>")
+		return
+	}
+
+	aclID, err := parsePositiveInt(args[0], "ACL id")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	seq, err := parsePositiveInt(args[1], "ACL sequence")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+
+	if !router.RemoveACLRule(aclID, seq) {
+		fmt.Printf("[ERROR] ACL %d seq %d not found.\n", aclID, seq)
+		return
+	}
+	fmt.Printf("[OK] Removed ACL %d seq %d.\n", aclID, seq)
+}
+
+func (c *CLI) cmdACLClear(router *core.Router, args []string) {
+	if len(args) != 1 {
+		fmt.Println("[ERROR] Usage: <router> acl clear <id>")
+		return
+	}
+
+	aclID, err := parsePositiveInt(args[0], "ACL id")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+
+	router.ClearACL(aclID)
+	fmt.Printf("[OK] Cleared ACL %d.\n", aclID)
+}
+
+func (c *CLI) cmdACLList(router *core.Router) {
+	fmt.Printf("\nACLs on %s\n", router.Name)
+
+	ids := make([]int, 0, len(router.ACLs))
+	for id := range router.ACLs {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+
+	if len(ids) == 0 {
+		fmt.Println("(no ACL rules)")
+	} else {
+		for _, id := range ids {
+			fmt.Printf("  ACL %d\n", id)
+			for _, rule := range router.ACLs[id] {
+				fmt.Printf("    seq %-4d %-6s src=%s dst=%s proto=%s sport=%s dport=%s\n",
+					rule.Seq, rule.Action, rule.SrcCIDR, rule.DstCIDR,
+					rule.Protocol, formatACLPort(rule.SourcePort), formatACLPort(rule.DestPort))
+			}
+		}
+	}
+
+	fmt.Println("\nBindings:")
+	if len(router.ACLBindings) == 0 {
+		fmt.Println("  (none)")
+	} else {
+		ifaces := make([]int, 0, len(router.ACLBindings))
+		for iface := range router.ACLBindings {
+			ifaces = append(ifaces, iface)
+		}
+		sort.Ints(ifaces)
+		for _, iface := range ifaces {
+			b := router.ACLBindings[iface]
+			fmt.Printf("  interface %d: in=%s out=%s\n", iface, formatACLID(b.InACL), formatACLID(b.OutACL))
+		}
+	}
+	fmt.Println()
+}
+
+func parseACLAction(value string) (core.ACLAction, error) {
+	switch strings.ToLower(value) {
+	case "permit":
+		return core.ACLPermit, nil
+	case "deny":
+		return core.ACLDeny, nil
+	default:
+		return "", fmt.Errorf("invalid ACL action '%s'; expected permit or deny", value)
+	}
+}
+
+func parseACLDirection(value string) (core.ACLDirection, error) {
+	switch strings.ToLower(value) {
+	case "in":
+		return core.ACLIn, nil
+	case "out":
+		return core.ACLOut, nil
+	default:
+		return "", fmt.Errorf("invalid ACL direction '%s'; expected in or out", value)
+	}
+}
+
+func parsePositiveInt(value, label string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", label)
+	}
+	return n, nil
+}
+
+func applyACLRuleOption(rule *core.ACLRule, arg string) error {
+	key, value, ok := strings.Cut(arg, "=")
+	if !ok {
+		return fmt.Errorf("invalid ACL option '%s'; expected key=value", arg)
+	}
+
+	key = strings.ToLower(strings.TrimSpace(key))
+	value = strings.TrimSpace(value)
+
+	switch key {
+	case "src":
+		cidr, err := normalizeACLAddress(value)
+		if err != nil {
+			return fmt.Errorf("invalid src: %w", err)
+		}
+		rule.SrcCIDR = cidr
+	case "dst":
+		cidr, err := normalizeACLAddress(value)
+		if err != nil {
+			return fmt.Errorf("invalid dst: %w", err)
+		}
+		rule.DstCIDR = cidr
+	case "proto":
+		proto, err := normalizeACLProtocol(value)
+		if err != nil {
+			return err
+		}
+		rule.Protocol = proto
+	case "sport":
+		port, err := parseACLPort(value)
+		if err != nil {
+			return fmt.Errorf("invalid sport: %w", err)
+		}
+		rule.SourcePort = port
+	case "dport":
+		port, err := parseACLPort(value)
+		if err != nil {
+			return fmt.Errorf("invalid dport: %w", err)
+		}
+		rule.DestPort = port
+	default:
+		return fmt.Errorf("unknown ACL option '%s'", key)
+	}
+
+	return nil
+}
+
+func normalizeACLAddress(value string) (string, error) {
+	if strings.EqualFold(value, "any") {
+		return "any", nil
+	}
+	ip, _, err := net.ParseCIDR(value)
+	if err != nil || ip.To4() == nil {
+		return "", fmt.Errorf("expected any or IPv4 CIDR like 192.168.1.10/32")
+	}
+	return value, nil
+}
+
+func normalizeACLProtocol(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "any", "icmp", "tcp", "udp":
+		return value, nil
+	default:
+		return "", fmt.Errorf("invalid proto '%s'; expected any, icmp, tcp, or udp", value)
+	}
+}
+
+func parseACLPort(value string) (*uint16, error) {
+	if strings.EqualFold(value, "any") {
+		return nil, nil
+	}
+	raw, err := strconv.ParseUint(value, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("expected port 0-65535 or any")
+	}
+	port := uint16(raw)
+	return &port, nil
+}
+
+func formatACLPort(port *uint16) string {
+	if port == nil {
+		return "any"
+	}
+	return strconv.Itoa(int(*port))
+}
+
+func formatACLID(id int) string {
+	if id == 0 {
+		return "-"
+	}
+	return strconv.Itoa(id)
 }

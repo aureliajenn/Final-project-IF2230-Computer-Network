@@ -1,0 +1,10 @@
+load acl_topology.json
+H2 dns_server start
+H2 dns_record add www.acl.test 10.0.0.5
+R1 acl add 102 10 deny src=192.168.1.10/32 dst=10.0.0.5/32 proto=udp dport=53
+R1 acl add 102 999 permit src=any dst=any proto=any
+R1 acl apply 102 1 in
+R1 acl list
+H1 ping 10.0.0.5
+H1 dns_query www.acl.test 10.0.0.5
+quit
