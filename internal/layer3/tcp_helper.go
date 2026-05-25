@@ -22,6 +22,18 @@ func AttachTCPHostHooks(h *core.Host) {
 			return
 		}
 
+		// handle fragment reassembly for TCP packets
+		if IsFragment(ipPacket) {
+			rt := hostReassemblyTables[host]
+			if rt != nil {
+				reassembled, complete := rt.ProcessFragment(host.Name, ipPacket)
+				if !complete {
+					return // wait for more fragments
+				}
+				ipPacket = reassembled
+			}
+		}
+
 		if ipPacket.Protocol == ProtocolTCP {
 			segment := &layer4.TCPSegment{}
 			if err := segment.FromBytes(ipPacket.Payload); err != nil {
@@ -36,7 +48,7 @@ func AttachTCPHostHooks(h *core.Host) {
 		}
 
 		if prevHandler != nil {
-			prevHandler(host, payload)
+			prevHandler(host, ipPacket.ToBytes())
 		}
 	}
 }
