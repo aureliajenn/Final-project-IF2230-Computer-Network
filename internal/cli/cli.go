@@ -159,8 +159,8 @@ func (c *CLI) Dispatch(line string) bool {
 func (c *CLI) cmdHelp() {
 	fmt.Print(`
 Available commands:
-  create host   <name> [ip=<cidr>] [gw=<ip>]  Create a new host node
-  create switch <name>                        Create a new switch node
+  create host   <name> [ip=<cidr>] [gw=<ip>]                                           Create a new host node
+  create switch <name> [ports=<n>] [vlan=<port>:access:<vlan_id>] [vlan=<port>:trunk]  Create a switch, vlan arg may be repeated
   create router <name>                        Create a new router node
 
   link   <node1>[:<port>] <node2>[:<port>] [delay_ms] Connect two node interfaces with a cable.
@@ -221,7 +221,12 @@ func (c *CLI) cmdCreate(args []string) {
 		layer3.AttachTCPHostHooks(h)
 		n = h.Node
 	case "switch":
-		n = core.NewSwitch(name).Node
+		sw := core.NewSwitch(name)
+		if err := applySwitchCreateArgs(sw, extraArgs); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		n = sw.Node
 	case "router":
 		n = core.NewRouter(name).Node
 	default:
@@ -269,6 +274,88 @@ func applyHostCreateArgs(h *core.Host, args []string) error {
 	}
 
 	return nil
+}
+
+func applySwitchCreateArgs(sw *core.Switch, args []string) error {
+	for _, arg := range args {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok {
+			return fmt.Errorf("invalid switch arg '%s'; expected key=value", arg)
+		}
+
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+
+		if key == "" || value == "" {
+			return fmt.Errorf("invalid switch arg '%s'; key and value must not be empty", arg)
+		}
+
+		switch key {
+		case "ports":
+			numPorts, err := strconv.Atoi(value)
+			if err != nil || numPorts < 0 {
+				return fmt.Errorf("invalid switch ports '%s'; expected non-negative integer", value)
+			}
+			sw.NumPorts = numPorts
+
+		case "vlan":
+			vlan, err := parseSwitchVLANArg(value)
+			if err != nil {
+				return err
+			}
+			sw.VLANs = append(sw.VLANs, vlan)
+
+		default:
+			return fmt.Errorf("unknown switch arg '%s'; supported args: ports=<n>, vlan=<port>:access:<vlan_id>, vlan=<port>:trunk", key)
+		}
+	}
+
+	return nil
+}
+
+func parseSwitchVLANArg(value string) (core.VLAN, error) {
+	parts := strings.Split(value, ":")
+	if len(parts) < 2 {
+		return core.VLAN{}, fmt.Errorf("invalid vlan arg '%s'; expected <port>:access:<vlan_id> or <port>:trunk", value)
+	}
+
+	port, err := strconv.Atoi(parts[0])
+	if err != nil || port <= 0 {
+		return core.VLAN{}, fmt.Errorf("invalid vlan port '%s'; expected positive integer", parts[0])
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(parts[1]))
+
+	switch mode {
+	case "access":
+		if len(parts) != 3 {
+			return core.VLAN{}, fmt.Errorf("invalid access vlan arg '%s'; expected <port>:access:<vlan_id>", value)
+		}
+
+		vlanID, err := strconv.Atoi(parts[2])
+		if err != nil || vlanID <= 0 || vlanID > 4095 {
+			return core.VLAN{}, fmt.Errorf("invalid vlan id '%s'; expected 1-4095", parts[2])
+		}
+
+		return core.VLAN{
+			Port:   port,
+			Mode:   "access",
+			VLANID: vlanID,
+		}, nil
+
+	case "trunk":
+		if len(parts) != 2 {
+			return core.VLAN{}, fmt.Errorf("invalid trunk vlan arg '%s'; expected <port>:trunk", value)
+		}
+
+		return core.VLAN{
+			Port: port,
+			Mode: "trunk",
+		}, nil
+
+	default:
+		return core.VLAN{}, fmt.Errorf("invalid vlan mode '%s'; expected access or trunk", mode)
+	}
 }
 
 // handles link <ep1> <ep2> [delay_ms]
