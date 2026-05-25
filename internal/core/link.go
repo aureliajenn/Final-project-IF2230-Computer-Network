@@ -5,13 +5,20 @@ import (
 	"time"
 )
 
+const DefaultMTU = 1500
+
 type Link struct {
 	EndpointA *Interface
 	EndpointB *Interface
 	DelayMs   int
+	MTU       int
 }
 
 func NewLink(ifaceA, ifaceB *Interface, delayMs int) (*Link, error) {
+	return NewLinkWithMTU(ifaceA, ifaceB, delayMs, DefaultMTU)
+}
+
+func NewLinkWithMTU(ifaceA, ifaceB *Interface, delayMs, mtu int) (*Link, error) {
 	if ifaceA == nil || ifaceB == nil {
 		return nil, fmt.Errorf("link endpoints must not be nil")
 	}
@@ -20,6 +27,9 @@ func NewLink(ifaceA, ifaceB *Interface, delayMs int) (*Link, error) {
 	}
 	if delayMs < 0 {
 		return nil, fmt.Errorf("link delay must be non-negative")
+	}
+	if mtu <= 0 {
+		mtu = DefaultMTU
 	}
 	if ifaceA.IsConnected() {
 		return nil, fmt.Errorf("interface %s is already connected", ifaceA.FullName())
@@ -32,6 +42,7 @@ func NewLink(ifaceA, ifaceB *Interface, delayMs int) (*Link, error) {
 		EndpointA: ifaceA,
 		EndpointB: ifaceB,
 		DelayMs:   delayMs,
+		MTU:       mtu,
 	}
 	ifaceA.setLink(l)
 	ifaceB.setLink(l)
@@ -71,10 +82,18 @@ func (l *Link) Disconnect() {
 	l.EndpointB = nil
 }
 
+// returns the link's MTU, DefaultMTU if not set
+func (l *Link) GetMTU() int {
+	if l.MTU <= 0 {
+		return DefaultMTU
+	}
+	return l.MTU
+}
+
 func (l *Link) String() string {
 	if l.EndpointA == nil || l.EndpointB == nil {
 		return "<disconnected link>"
 	}
-	return fmt.Sprintf("%s <--[%dms]--> %s",
-		l.EndpointA.FullName(), l.DelayMs, l.EndpointB.FullName())
+	return fmt.Sprintf("%s <--[%dms, MTU=%d]--> %s",
+		l.EndpointA.FullName(), l.DelayMs, l.GetMTU(), l.EndpointB.FullName())
 }

@@ -11,6 +11,9 @@ import (
 	"magi-system/internal/layer4"
 )
 
+// stores reassembly tables per-host
+var hostReassemblyTables = make(map[*core.Host]*ReassemblyTable)
+
 const (
 	ICMPTypeEchoReply              uint8 = 0
 	ICMPTypeDestinationUnreachable uint8 = 3
@@ -19,7 +22,7 @@ const (
 )
 
 /*
- ICMPMessage = representasi struktur data pesan ICMP
+ICMPMessage = representasi struktur data pesan ICMP
 */
 type ICMPMessage struct {
 	Type     uint8 // 8: Echo Req, 0: Echo Reply, 3: Unreachable, 11: Time Exceeded
@@ -29,22 +32,22 @@ type ICMPMessage struct {
 }
 
 /*
- Serialisasi objek ICMPMessage menjadi deretan byte mentah.
- Otomatis menghitung ulang Checksum sebelum dikembalikan.
+Serialisasi objek ICMPMessage menjadi deretan byte mentah.
+Otomatis menghitung ulang Checksum sebelum dikembalikan.
 */
 func (m *ICMPMessage) ToBytes() []byte {
 	// Header ICMP dasar = 4 byte (Type, Code, Checksum) + panjang payload
 	out := make([]byte, 4+len(m.Payload))
 	out[0] = m.Type
 	out[1] = m.Code
-	
-	// Set Checksum awal ke 0 
+
+	// Set Checksum awal ke 0
 	binary.BigEndian.PutUint16(out[2:4], 0)
 	copy(out[4:], m.Payload)
 
 	// Kalkulasi checksum
 	m.Checksum = ComputeChecksum(out)
-	
+
 	// Masukkan hasil checksum kembali ke byte array
 	binary.BigEndian.PutUint16(out[2:4], m.Checksum)
 
@@ -52,20 +55,20 @@ func (m *ICMPMessage) ToBytes() []byte {
 }
 
 /*
- Deserialisasi byte mentah menjadi objek ICMPMessage.
+Deserialisasi byte mentah menjadi objek ICMPMessage.
 */
 func (m *ICMPMessage) FromBytes(data []byte) error {
 	if len(data) < 4 {
 		return errors.New("ICMP message too short")
 	}
-	
+
 	m.Type = data[0]
 	m.Code = data[1]
 	m.Checksum = binary.BigEndian.Uint16(data[2:4])
-	
+
 	m.Payload = make([]byte, len(data)-4)
 	copy(m.Payload, data[4:])
-	
+
 	return nil
 }
 
@@ -88,13 +91,13 @@ func NewICMPEchoRequest(identifier uint16, sequenceNum uint16, data []byte) *ICM
 
 // Membuat pesan error saat TTL habis (Type 11)
 func NewICMPTimeExceeded(originalIPHeader []byte, originalPayload []byte) *ICMPMessage {
-	// Standar ICMP Error: Payload berisi 4 byte unused (0), 
+	// Standar ICMP Error: Payload berisi 4 byte unused (0),
 	// diikuti header IP asli, dan 8 byte pertama dari payload IP asli.
 	payloadLen := len(originalIPHeader) + 8
 	if len(originalPayload) < 8 {
 		payloadLen = len(originalIPHeader) + len(originalPayload)
 	}
-	
+
 	payload := make([]byte, 4+payloadLen)
 	copy(payload[4:], originalIPHeader)
 	copy(payload[4+len(originalIPHeader):], originalPayload)
@@ -112,7 +115,7 @@ func NewICMPUnreachable(originalIPHeader []byte, originalPayload []byte) *ICMPMe
 	if len(originalPayload) < 8 {
 		payloadLen = len(originalIPHeader) + len(originalPayload)
 	}
-	
+
 	payload := make([]byte, 4+payloadLen)
 	copy(payload[4:], originalIPHeader)
 	copy(payload[4+len(originalIPHeader):], originalPayload)
@@ -165,7 +168,7 @@ func SendPing(h *core.Host, targetIP string, seq uint16) {
 
 	icmpReq := NewICMPEchoRequest(1, seq, payload)
 	cleanIP := strings.Split(h.IPAddress, "/")[0]
-	
+
 	ipPacket, err := NewIPPacket(
 		cleanIP,
 		targetIP,
@@ -187,7 +190,7 @@ func SendTraceroutePing(h *core.Host, targetIP string, seq uint16, ttl uint8) {
 
 	icmpReq := NewICMPEchoRequest(1, seq, payload)
 	cleanIP := strings.Split(h.IPAddress, "/")[0]
-	
+
 	ipPacket, err := NewIPPacket(
 		cleanIP,
 		targetIP,
@@ -203,18 +206,35 @@ func SendTraceroutePing(h *core.Host, targetIP string, seq uint16, ttl uint8) {
 }
 
 func AttachHostHooks(h *core.Host) {
+	// create a reassembly table for this host
+	reassemblyTable := NewReassemblyTable()
+	hostReassemblyTables[h] = reassemblyTable
+
 	h.OnReceiveIPv4 = func(host *core.Host, payload []byte) {
 		ipPacket, err := FromBytes(payload)
-		if err != nil { return }
+		if err != nil {
+			return
+		}
 
 		if !ValidateChecksum(ipPacket) {
 			fmt.Printf("[L3: IPv4] Host %s dropped packet from %s: invalid IPv4 checksum\n", host.Name, ipPacket.SourceIP)
 			return
 		}
 
+		// check if this is a fragment that needs reassembly
+		if IsFragment(ipPacket) {
+			reassembled, complete := reassemblyTable.ProcessFragment(host.Name, ipPacket)
+			if !complete {
+				return // wait for more fragments
+			}
+			ipPacket = reassembled
+		}
+
 		if ipPacket.Protocol == ProtocolICMP {
 			icmpMsg := &ICMPMessage{}
-			if err := icmpMsg.FromBytes(ipPacket.Payload); err != nil { return }
+			if err := icmpMsg.FromBytes(ipPacket.Payload); err != nil {
+				return
+			}
 
 			cleanIP := strings.Split(host.IPAddress, "/")[0]
 
@@ -247,7 +267,7 @@ func AttachHostHooks(h *core.Host) {
 
 					fmt.Printf("64 bytes from %s: icmp_seq=%d ttl=%d time=%v\n", ipPacket.SourceIP, seq, ipPacket.TTL, rtt)
 				}
-				
+
 			case ICMPTypeTimeExceeded:
 				if seq, ok := sequenceFromICMPErrorPayload(icmpMsg.Payload); ok {
 					StoreTraceResult(host, TraceResult{
@@ -280,5 +300,43 @@ func AttachHostHooks(h *core.Host) {
 		} else {
 			fmt.Printf("[L3: IPv4] Host %s received IPv4 packet from %s\n", host.Name, ipPacket.SourceIP)
 		}
+	}
+}
+
+// sets up the IP fragmentation callback on a host
+func AttachFragmentHooks(h *core.Host) {
+	h.OnFragmentIPv4 = func(deviceName string, ipPayload []byte, mtu int) ([][]byte, error) {
+		packet, err := FromBytes(ipPayload)
+		if err != nil {
+			return nil, err
+		}
+		frags, err := FragmentPacketWithLog(deviceName, packet, mtu)
+		if err != nil {
+			return nil, err
+		}
+		result := make([][]byte, len(frags))
+		for i, f := range frags {
+			result[i] = f.ToBytes()
+		}
+		return result, nil
+	}
+}
+
+// sets up the IP fragmentation callback on a router
+func AttachRouterFragmentHooks(r *core.Router) {
+	r.OnFragmentIPv4 = func(deviceName string, ipPayload []byte, mtu int) ([][]byte, error) {
+		packet, err := FromBytes(ipPayload)
+		if err != nil {
+			return nil, err
+		}
+		frags, err := FragmentPacketWithLog(deviceName, packet, mtu)
+		if err != nil {
+			return nil, err
+		}
+		result := make([][]byte, len(frags))
+		for i, f := range frags {
+			result[i] = f.ToBytes()
+		}
+		return result, nil
 	}
 }
