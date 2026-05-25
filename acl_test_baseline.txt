@@ -1,0 +1,8 @@
+load acl_topology.json
+topology
+H1 ping 10.0.0.5
+H1 tcp_connect 10.0.0.5 80
+H2 dns_server start
+H2 dns_record add www.acl.test 10.0.0.5
+H1 dns_query www.acl.test 10.0.0.5
+quit

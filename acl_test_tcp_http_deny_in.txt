@@ -1,0 +1,9 @@
+load acl_topology.json
+H2 http_server start .
+R1 acl add 101 10 deny src=192.168.1.10/32 dst=10.0.0.5/32 proto=tcp dport=80
+R1 acl add 101 999 permit src=any dst=any proto=any
+R1 acl apply 101 1 in
+R1 acl list
+H1 ping 10.0.0.5
+H1 http_get 10.0.0.5
+quit

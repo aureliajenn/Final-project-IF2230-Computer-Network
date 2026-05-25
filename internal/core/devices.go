@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sort"
 
 	"magi-system/internal/layer2"
 	"magi-system/internal/layer4"
@@ -584,6 +585,36 @@ func (s *Switch) HandleReceive(iface *Interface, data []byte) {
 	}
 }
 
+type ACLAction string
+
+const (
+	ACLPermit ACLAction = "permit"
+	ACLDeny   ACLAction = "deny"
+)
+
+type ACLDirection string
+
+const (
+	ACLIn  ACLDirection = "in"
+	ACLOut ACLDirection = "out"
+)
+
+type ACLRule struct {
+	ACLID      int
+	Seq        int
+	Action     ACLAction
+	SrcCIDR    string
+	DstCIDR    string
+	Protocol   string
+	SourcePort *uint16
+	DestPort   *uint16
+}
+
+type ACLBinding struct {
+	InACL  int
+	OutACL int
+}
+
 type Route struct {
 	Destination string
 	NextHop     string
@@ -603,6 +634,8 @@ type Router struct {
 	ReceiveHandler   func(*Interface, []byte)
 	ARPCache         map[string]string
 	PacketQueue      map[string][][]byte
+	ACLs             map[int][]ACLRule
+	ACLBindings      map[int]ACLBinding
 }
 
 func NewRouter(name string) *Router {
@@ -611,6 +644,8 @@ func NewRouter(name string) *Router {
 		RouterInterfaces: make(map[int]RouterIfaceConfig),
 		ARPCache:         make(map[string]string),
 		PacketQueue:      make(map[string][][]byte),
+		ACLs:             make(map[int][]ACLRule),
+		ACLBindings:      make(map[int]ACLBinding),
 	}
 	r.Node.Device = r
 	return r
@@ -756,4 +791,99 @@ func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []
 	}
 	fmt.Printf("[L2: ARP] Router %s broadcasting ARP Request for %s...\n", r.Name, nextHopIP)
 	outIface.Send(frame.ToBytes())
+}
+
+func (r *Router) AddACLRule(rule ACLRule) {
+	if r.ACLs == nil {
+		r.ACLs = make(map[int][]ACLRule)
+	}
+
+	rules := r.ACLs[rule.ACLID]
+	replaced := false
+	for i := range rules {
+		if rules[i].Seq == rule.Seq {
+			rules[i] = rule
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		rules = append(rules, rule)
+	}
+
+	sort.Slice(rules, func(i, j int) bool {
+		return rules[i].Seq < rules[j].Seq
+	})
+	r.ACLs[rule.ACLID] = rules
+}
+
+func (r *Router) RemoveACLRule(aclID, seq int) bool {
+	rules := r.ACLs[aclID]
+	for i := range rules {
+		if rules[i].Seq == seq {
+			r.ACLs[aclID] = append(rules[:i], rules[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Router) ClearACL(aclID int) {
+	delete(r.ACLs, aclID)
+	for iface, binding := range r.ACLBindings {
+		if binding.InACL == aclID {
+			binding.InACL = 0
+		}
+		if binding.OutACL == aclID {
+			binding.OutACL = 0
+		}
+		if binding.InACL == 0 && binding.OutACL == 0 {
+			delete(r.ACLBindings, iface)
+		} else {
+			r.ACLBindings[iface] = binding
+		}
+	}
+}
+
+func (r *Router) ApplyACL(aclID, iface int, direction ACLDirection) error {
+	if aclID <= 0 {
+		return fmt.Errorf("ACL id must be positive")
+	}
+	if iface <= 0 {
+		return fmt.Errorf("router interface must be positive")
+	}
+	if _, ok := r.ACLs[aclID]; !ok {
+		return fmt.Errorf("ACL %d does not exist", aclID)
+	}
+
+	binding := r.ACLBindings[iface]
+	switch direction {
+	case ACLIn:
+		binding.InACL = aclID
+	case ACLOut:
+		binding.OutACL = aclID
+	default:
+		return fmt.Errorf("invalid ACL direction %q", direction)
+	}
+	r.ACLBindings[iface] = binding
+	return nil
+}
+
+func (r *Router) UnapplyACL(iface int, direction ACLDirection) error {
+	binding := r.ACLBindings[iface]
+	switch direction {
+	case ACLIn:
+		binding.InACL = 0
+	case ACLOut:
+		binding.OutACL = 0
+	default:
+		return fmt.Errorf("invalid ACL direction %q", direction)
+	}
+
+	if binding.InACL == 0 && binding.OutACL == 0 {
+		delete(r.ACLBindings, iface)
+	} else {
+		r.ACLBindings[iface] = binding
+	}
+	return nil
 }
