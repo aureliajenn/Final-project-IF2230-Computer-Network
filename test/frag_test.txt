@@ -1,0 +1,4 @@
+create host H1 ip=192.168.1.10/24
+create host H2 ip=192.168.1.20/24
+link H1 H2 10 mtu=28
+H1 ping 192.168.1.20
