@@ -190,19 +190,62 @@ func (t *Topology) resolveOrCreateInterface(endpoint string) (*core.Interface, e
 	if err != nil {
 		return nil, err
 	}
+
 	n := t.GetNode(nodeName)
 	if n == nil {
 		return nil, fmt.Errorf("node '%s' not found", nodeName)
 	}
 
 	if autoPort {
-		portName = n.NextPortName()
+		portName, err = t.nextPortNameForNode(n)
+		if err != nil {
+			return nil, err
+		}
 	} else {
+		if err := validateSwitchEndpointPort(n, portName); err != nil {
+			return nil, err
+		}
+
 		if iface := n.GetInterface(portName); iface != nil {
 			return iface, nil
 		}
 	}
+
 	return n.AddInterface(portName)
+}
+
+func (t *Topology) nextPortNameForNode(n *core.Node) (string, error) {
+	sw, ok := n.Device.(*core.Switch)
+	if !ok || sw.NumPorts <= 0 {
+		return n.NextPortName(), nil
+	}
+
+	for port := 1; port <= sw.NumPorts; port++ {
+		portName := strconv.Itoa(port)
+		if n.GetInterface(portName) == nil {
+			return portName, nil
+		}
+	}
+
+	return "", fmt.Errorf("switch %s has no available ports (num_ports=%d)", n.Name, sw.NumPorts)
+}
+
+func validateSwitchEndpointPort(n *core.Node, portName string) error {
+	sw, ok := n.Device.(*core.Switch)
+	if !ok {
+		return nil
+	}
+
+	port, err := strconv.Atoi(portName)
+	if err != nil || port <= 0 {
+		return fmt.Errorf("switch %s port '%s' must be a positive integer", n.Name, portName)
+	}
+
+	if sw.NumPorts > 0 && port > sw.NumPorts {
+		return fmt.Errorf("switch %s port %d exceeds num_ports %d", n.Name, port, sw.NumPorts)
+	}
+
+	return nil
 }
 
 func parseEndpoint(endpoint string) (nodeName, portName string, err error) {
@@ -336,6 +379,11 @@ func (t *Topology) Load(path string) error {
 		for _, v := range cfg.VLANs {
 			s.VLANs = append(s.VLANs, core.VLAN{Port: v.Port, Mode: v.Mode, VLANID: v.VLANID})
 		}
+
+		if err := s.ValidateConfig(); err != nil {
+			return fmt.Errorf("switch %s config: %w", cfg.Name, err)
+		}
+
 		if err := t.AddNode(s.Node); err != nil {
 			return err
 		}

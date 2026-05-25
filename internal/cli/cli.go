@@ -226,6 +226,10 @@ func (c *CLI) cmdCreate(args []string) {
 			fmt.Printf("[ERROR] %v\n", err)
 			return
 		}
+		if err := sw.ValidateConfig(); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
 		n = sw.Node
 	case "router":
 		n = core.NewRouter(name).Node
