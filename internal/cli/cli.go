@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -158,15 +159,13 @@ func (c *CLI) Dispatch(line string) bool {
 func (c *CLI) cmdHelp() {
 	fmt.Print(`
 Available commands:
-  create host   <name>              Create a new host node
-  create switch <name>              Create a new switch node
-  create router <name>              Create a new router node
+  create host   <name> [ip=<cidr>] [gw=<ip>]  Create a new host node
+  create switch <name>                        Create a new switch node
+  create router <name>                        Create a new router node
 
-  link   <node1>[:<port>] <node2>[:<port>] [delay_ms]
-                                    Connect two node interfaces with a cable.
-                                    Omitting :<port> auto-assigns the next free port.
-  unlink <node1>:<port> <node2>:<port>
-                                    Disconnect the cable between two interfaces
+  link   <node1>[:<port>] <node2>[:<port>] [delay_ms] Connect two node interfaces with a cable.
+                                                      Omitting :<port> auto-assigns the next free port.
+  unlink <node1>:<port> <node2>:<port>                Disconnect the cable between two interfaces
 
   topology                          Print a summary of the current topology
   show   <node>                     Print detailed information about one node
@@ -205,13 +204,22 @@ func (c *CLI) cmdCreate(args []string) {
 		fmt.Println("[ERROR] Usage: create <host|switch|router> <name>")
 		return
 	}
+
 	kind := strings.ToLower(args[0])
 	name := args[1]
+	extraArgs := args[2:]
 
 	var n *core.Node
 	switch kind {
 	case "host":
-		n = core.NewHost(name).Node
+		h := core.NewHost(name)
+		if err := applyHostCreateArgs(h, extraArgs); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		layer3.AttachHostHooks(h)
+		layer3.AttachTCPHostHooks(h)
+		n = h.Node
 	case "switch":
 		n = core.NewSwitch(name).Node
 	case "router":
@@ -226,6 +234,41 @@ func (c *CLI) cmdCreate(args []string) {
 		return
 	}
 	fmt.Printf("[OK] Created %s '%s'.\n", kind, name)
+}
+
+func applyHostCreateArgs(h *core.Host, args []string) error {
+	for _, arg := range args {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok {
+			return fmt.Errorf("invalid host arg '%s'; expected key=value", arg)
+		}
+
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+
+		if key == "" || value == "" {
+			return fmt.Errorf("invalid host arg '%s'; key and value must not be empty", arg)
+		}
+
+		switch key {
+		case "ip":
+			if _, _, err := net.ParseCIDR(value); err != nil {
+				return fmt.Errorf("invalid host ip '%s'; expected CIDR notation like 192.168.1.10/24", value)
+			}
+			h.IPAddress = value
+
+		case "gw", "gateway":
+			if net.ParseIP(value).To4() == nil {
+				return fmt.Errorf("invalid host gateway '%s'; expected IPv4 address", value)
+			}
+			h.DefaultGateway = value
+
+		default:
+			return fmt.Errorf("unknown host arg '%s'; supported args: ip=<cidr>, gw=<ip>", key)
+		}
+	}
+
+	return nil
 }
 
 // handles link <ep1> <ep2> [delay_ms]
