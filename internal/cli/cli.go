@@ -159,9 +159,9 @@ func (c *CLI) Dispatch(line string) bool {
 func (c *CLI) cmdHelp() {
 	fmt.Print(`
 Available commands:
-  create host   <name> [ip=<cidr>] [gw=<ip>]                                           Create a new host node
-  create switch <name> [ports=<n>] [vlan=<port>:access:<vlan_id>] [vlan=<port>:trunk]  Create a switch, vlan arg may be repeated
-  create router <name>                        Create a new router node
+  create host   <name> [ip=<cidr>] [gw=<ip>]                                                          Create a new host node
+  create switch <name> [ports=<n>] [vlan=<port>:access:<vlan_id>] [vlan=<port>:trunk]                 Create a switch, vlan arg may be repeated
+  create router <name> [if=<id>:<port>:<vlan_id>:<cidr>] [route=<destination>:<next_hop>:<interface>] Create a router, if and route args may be repeated
 
   link   <node1>[:<port>] <node2>[:<port>] [delay_ms] Connect two node interfaces with a cable.
                                                       Omitting :<port> auto-assigns the next free port.
@@ -232,7 +232,13 @@ func (c *CLI) cmdCreate(args []string) {
 		}
 		n = sw.Node
 	case "router":
-		n = core.NewRouter(name).Node
+		r := core.NewRouter(name)
+		if err := applyRouterCreateArgs(r, extraArgs); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		config.AttachDefaultRouterHooks(r)
+		n = r.Node
 	default:
 		fmt.Printf("[ERROR] Unknown device type '%s'. Use: host, switch, router.\n", kind)
 		return
@@ -360,6 +366,147 @@ func parseSwitchVLANArg(value string) (core.VLAN, error) {
 	default:
 		return core.VLAN{}, fmt.Errorf("invalid vlan mode '%s'; expected access or trunk", mode)
 	}
+}
+
+type parsedRouterInterface struct {
+	ID     int
+	Config core.RouterIfaceConfig
+}
+
+func applyRouterCreateArgs(r *core.Router, args []string) error {
+	for _, arg := range args {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok {
+			return fmt.Errorf("invalid router arg '%s'; expected key=value", arg)
+		}
+
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+
+		if key == "" || value == "" {
+			return fmt.Errorf("invalid router arg '%s'; key and value must not be empty", arg)
+		}
+
+		switch key {
+		case "if", "iface", "interface":
+			parsed, err := parseRouterInterfaceArg(value)
+			if err != nil {
+				return err
+			}
+			if _, exists := r.RouterInterfaces[parsed.ID]; exists {
+				return fmt.Errorf("router %s already has logical interface %d", r.Name, parsed.ID)
+			}
+
+			portName := strconv.Itoa(parsed.Config.Port)
+			if r.GetInterface(portName) == nil {
+				if _, err := r.AddInterface(portName); err != nil {
+					return fmt.Errorf("router %s interface %s: %w", r.Name, portName, err)
+				}
+			}
+
+			r.RouterInterfaces[parsed.ID] = parsed.Config
+
+		case "route":
+			route, err := parseRouterRouteArg(value)
+			if err != nil {
+				return err
+			}
+			r.RoutingTable = append(r.RoutingTable, route)
+
+		default:
+			return fmt.Errorf("unknown router arg '%s'; supported args: if=<id>:<port>:<cidr>, if=<id>:<port>:<vlan_id>:<cidr>, route=<destination>:<next_hop>:<interface>", key)
+		}
+	}
+
+	for _, route := range r.RoutingTable {
+		if _, ok := r.RouterInterfaces[route.Interface]; !ok {
+			return fmt.Errorf("router %s route %s references unknown interface %d", r.Name, route.Destination, route.Interface)
+		}
+	}
+
+	return nil
+}
+
+func parseRouterInterfaceArg(value string) (parsedRouterInterface, error) {
+	parts := strings.Split(value, ":")
+	var idPart, portPart, vlanPart, cidr string
+	switch len(parts) {
+	case 3:
+		idPart = parts[0]
+		portPart = parts[1]
+		vlanPart = "0"
+		cidr = parts[2]
+
+	case 4:
+		idPart = parts[0]
+		portPart = parts[1]
+		vlanPart = parts[2]
+		cidr = parts[3]
+
+	default:
+		return parsedRouterInterface{}, fmt.Errorf("invalid router interface arg '%s'; expected <id>:<port>:<cidr> or <id>:<port>:<vlan_id>:<cidr>", value)
+	}
+
+	id, err := strconv.Atoi(strings.TrimSpace(idPart))
+	if err != nil || id <= 0 {
+		return parsedRouterInterface{}, fmt.Errorf("invalid router interface id '%s'; expected positive integer", idPart)
+	}
+
+	port, err := strconv.Atoi(strings.TrimSpace(portPart))
+	if err != nil || port <= 0 {
+		return parsedRouterInterface{}, fmt.Errorf("invalid router interface port '%s'; expected positive integer", portPart)
+	}
+
+	vlanID, err := strconv.Atoi(strings.TrimSpace(vlanPart))
+	if err != nil || vlanID < 0 || vlanID > 4095 {
+		return parsedRouterInterface{}, fmt.Errorf("invalid router vlan_id '%s'; expected 0-4095", vlanPart)
+	}
+
+	cidr = strings.TrimSpace(cidr)
+	ip, _, err := net.ParseCIDR(cidr)
+	if err != nil || ip.To4() == nil {
+		return parsedRouterInterface{}, fmt.Errorf("invalid router interface ip '%s'; expected CIDR notation like 192.168.1.1/24", cidr)
+	}
+
+	return parsedRouterInterface{
+		ID: id,
+		Config: core.RouterIfaceConfig{
+			Port:      port,
+			VLANID:    vlanID,
+			IPAddress: cidr,
+		},
+	}, nil
+}
+
+func parseRouterRouteArg(value string) (core.Route, error) {
+	parts := strings.Split(value, ":")
+	if len(parts) != 3 {
+		return core.Route{}, fmt.Errorf("invalid router route arg '%s'; expected <destination>:<next_hop>:<interface>", value)
+	}
+
+	destination := strings.TrimSpace(parts[0])
+	if ip, _, err := net.ParseCIDR(destination); err != nil || ip.To4() == nil {
+		return core.Route{}, fmt.Errorf("invalid route destination '%s'; expected CIDR notation", destination)
+	}
+
+	nextHop := strings.TrimSpace(parts[1])
+	if nextHop == "-" || strings.EqualFold(nextHop, "direct") {
+		nextHop = ""
+	}
+	if nextHop != "" && net.ParseIP(nextHop).To4() == nil {
+		return core.Route{}, fmt.Errorf("invalid route next_hop '%s'; expected IPv4 address, direct, or -", nextHop)
+	}
+
+	outInterface, err := strconv.Atoi(parts[2])
+	if err != nil || outInterface <= 0 {
+		return core.Route{}, fmt.Errorf("invalid route interface '%s'; expected positive integer", parts[2])
+	}
+
+	return core.Route{
+		Destination: destination,
+		NextHop:     nextHop,
+		Interface:   outInterface,
+	}, nil
 }
 
 // handles link <ep1> <ep2> [delay_ms]

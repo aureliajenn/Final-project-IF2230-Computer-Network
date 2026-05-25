@@ -1,0 +1,10 @@
+{
+  "hosts": null,
+  "switches": null,
+  "routers": [
+    {
+      "name": "R1"
+    }
+  ],
+  "links": null
+}

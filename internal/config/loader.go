@@ -417,21 +417,7 @@ func (t *Topology) Load(path string) error {
 		if err := t.AddNode(r.Node); err != nil {
 			return err
 		}
-		layer3.AttachRouterHooks(r, layer3.RouterHooks{
-			OnForward: func(event layer3.RouterHookEvent) {
-				event.Router.ForwardIPPacket(
-					event.Result.OutInterface,
-					event.Result.NextHopIP,
-					event.Result.Packet.ToBytes(),
-				)
-			},
-			OnTTLExpired: func(event layer3.RouterHookEvent) {
-				handleICMPError(event, "TTL")
-			},
-			OnNoRoute: func(event layer3.RouterHookEvent) {
-				handleICMPError(event, "NOROUTE")
-			},
-		})
+		AttachDefaultRouterHooks(r)
 	}
 
 	for i, lcfg := range tf.Links {
@@ -450,6 +436,24 @@ func (t *Topology) Load(path string) error {
 		t.links = append(t.links, link)
 	}
 	return nil
+}
+
+func AttachDefaultRouterHooks(r *core.Router) {
+	layer3.AttachRouterHooks(r, layer3.RouterHooks{
+		OnForward: func(event layer3.RouterHookEvent) {
+			event.Router.ForwardIPPacket(
+				event.Result.OutInterface,
+				event.Result.NextHopIP,
+				event.Result.Packet.ToBytes(),
+			)
+		},
+		OnTTLExpired: func(event layer3.RouterHookEvent) {
+			handleICMPError(event, "TTL")
+		},
+		OnNoRoute: func(event layer3.RouterHookEvent) {
+			handleICMPError(event, "NOROUTE")
+		},
+	})
 }
 
 func sortStrings(ss []string) {
