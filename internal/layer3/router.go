@@ -10,6 +10,7 @@ import (
 
 	"magi-system/internal/core"
 	"magi-system/internal/layer2"
+	"magi-system/internal/layer4"
 )
 
 var (
@@ -112,9 +113,21 @@ func HandleRouterReceive(router *core.Router, iface *core.Interface, raw []byte,
 		return handleRouterLocalPacket(router, packet, routerIP)
 	}
 
+	inACLInterface := routerLogicalInterfaceForFrame(router, iface, frame)
+	if !EvaluateRouterACL(router, inACLInterface, core.ACLIn, packet) {
+		return nil
+	}
+
 	result, err := routePacket(router, packet, frame.VLANID)
 	event.Result = result
 	event.Err = err
+
+	if err == nil && result != nil {
+		if !EvaluateRouterACL(router, result.OutInterface, core.ACLOut, packet) {
+			return nil
+		}
+	}
+
 	dispatchRouteHook(hooks, event)
 	return err
 }
@@ -428,4 +441,158 @@ func handleRouterLocalPacket(router *core.Router, packet *IPPacket, routerIP str
 
 	router.ForwardIPPacket(route.Interface, nextHop, replyIP.ToBytes())
 	return nil
+}
+
+func routerLogicalInterfaceForFrame(router *core.Router, iface *core.Interface, frame *layer2.EthernetFrame) int {
+	physicalPort, _ := strconv.Atoi(iface.Name)
+
+	vlanID := 0
+	if frame.VLANID != nil {
+		vlanID = int(*frame.VLANID)
+	}
+
+	for id, conf := range router.RouterInterfaces {
+		port := conf.Port
+		if port == 0 {
+			port = id
+		}
+		if port == physicalPort && conf.VLANID == vlanID {
+			return id
+		}
+	}
+
+	return physicalPort
+}
+
+func EvaluateRouterACL(router *core.Router, ifaceID int, direction core.ACLDirection, packet *IPPacket) bool {
+	if router == nil || packet == nil || router.ACLBindings == nil {
+		return true
+	}
+
+	binding, ok := router.ACLBindings[ifaceID]
+	if !ok {
+		return true
+	}
+
+	aclID := 0
+	if direction == core.ACLIn {
+		aclID = binding.InACL
+	} else {
+		aclID = binding.OutACL
+	}
+	if aclID == 0 {
+		return true
+	}
+
+	rules := router.ACLs[aclID]
+	srcLabel, dstLabel := aclPacketEndpointLabels(packet)
+
+	for _, rule := range rules {
+		if aclRuleMatches(rule, packet) {
+			permitted := rule.Action == core.ACLPermit
+			fmt.Printf("[ACL] %s interface %d %s: %s %s %s -> %s by ACL %d seq %d\n",
+				router.Name, ifaceID, direction, rule.Action,
+				aclProtocolLabel(packet.Protocol), srcLabel, dstLabel, aclID, rule.Seq)
+			return permitted
+		}
+	}
+
+	fmt.Printf("[ACL] %s interface %d %s: implicit deny %s %s -> %s by ACL %d\n",
+		router.Name, ifaceID, direction, aclProtocolLabel(packet.Protocol), srcLabel, dstLabel, aclID)
+	return false
+}
+
+func aclRuleMatches(rule core.ACLRule, packet *IPPacket) bool {
+	if !aclCIDRMatches(rule.SrcCIDR, packet.SourceIP) {
+		return false
+	}
+	if !aclCIDRMatches(rule.DstCIDR, packet.DestIP) {
+		return false
+	}
+
+	proto := strings.ToLower(rule.Protocol)
+	if proto == "" {
+		proto = "any"
+	}
+	if proto != "any" && proto != aclProtocolLabel(packet.Protocol) {
+		return false
+	}
+
+	if rule.SourcePort != nil || rule.DestPort != nil {
+		srcPort, dstPort, ok := aclPacketPorts(packet)
+		if !ok {
+			return false
+		}
+		if rule.SourcePort != nil && srcPort != *rule.SourcePort {
+			return false
+		}
+		if rule.DestPort != nil && dstPort != *rule.DestPort {
+			return false
+		}
+	}
+
+	return true
+}
+
+func aclCIDRMatches(cidr, ip string) bool {
+	cidr = strings.TrimSpace(strings.ToLower(cidr))
+	if cidr == "" || cidr == "any" {
+		return true
+	}
+
+	target, err := parseIPv4(ip)
+	if err != nil {
+		return false
+	}
+
+	network, prefixLen, err := parseCIDR(cidr)
+	if err != nil {
+		return false
+	}
+
+	mask := prefixMask(prefixLen)
+	return target&mask == network&mask
+}
+
+func aclProtocolLabel(protocol uint8) string {
+	switch protocol {
+	case ProtocolICMP:
+		return "icmp"
+	case ProtocolTCP:
+		return "tcp"
+	case ProtocolUDP:
+		return "udp"
+	default:
+		return fmt.Sprintf("proto-%d", protocol)
+	}
+}
+
+func aclPacketPorts(packet *IPPacket) (uint16, uint16, bool) {
+	switch packet.Protocol {
+	case ProtocolTCP:
+		seg := &layer4.TCPSegment{}
+		if err := seg.FromBytes(packet.Payload); err != nil {
+			return 0, 0, false
+		}
+		return seg.SourcePort, seg.DestinationPort, true
+	case ProtocolUDP:
+		seg := &layer4.UDPSegment{}
+		if err := seg.FromBytes(packet.Payload); err != nil {
+			return 0, 0, false
+		}
+		return seg.SourcePort, seg.DestinationPort, true
+	default:
+		return 0, 0, false
+	}
+}
+
+func aclPacketEndpointLabels(packet *IPPacket) (string, string) {
+	src := packet.SourceIP
+	dst := packet.DestIP
+
+	if srcPort, dstPort, ok := aclPacketPorts(packet); ok {
+		src = fmt.Sprintf("%s:%d", src, srcPort)
+		dst = fmt.Sprintf("%s:%d", dst, dstPort)
+	}
+	return src, dst
 }
