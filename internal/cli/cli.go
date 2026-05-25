@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -167,8 +167,10 @@ Available commands:
   create switch <name> [ports=<n>] [vlan=<port>:access:<vlan_id>] [vlan=<port>:trunk]                 Create a switch, vlan arg may be repeated
   create router <name> [if=<id>:<port>:<vlan_id>:<cidr>] [route=<destination>:<next_hop>:<interface>] Create a router, if and route args may be repeated
 
-  link   <node1>[:<port>] <node2>[:<port>] [delay_ms] Connect two node interfaces with a cable.
-                                                      Omitting :<port> auto-assigns the next free port.
+  link   <node1>[:<port>] <node2>[:<port>] [delay_ms] [mtu=<n>]
+                                                       Connect two node interfaces with a cable.
+                                                       Omitting :<port> auto-assigns the next free port.
+                                                       Default MTU is 1500 bytes.
   unlink <node1>:<port> <node2>:<port>                Disconnect the cable between two interfaces
 
   topology                          Print a summary of the current topology
@@ -229,6 +231,7 @@ func (c *CLI) cmdCreate(args []string) {
 			return
 		}
 		layer3.AttachHostHooks(h)
+		layer3.AttachFragmentHooks(h)
 		layer3.AttachTCPHostHooks(h)
 		n = h.Node
 	case "switch":
@@ -249,6 +252,7 @@ func (c *CLI) cmdCreate(args []string) {
 			return
 		}
 		config.AttachDefaultRouterHooks(r)
+		layer3.AttachRouterFragmentHooks(r)
 		n = r.Node
 	default:
 		fmt.Printf("[ERROR] Unknown device type '%s'. Use: host, switch, router.\n", kind)
@@ -520,22 +524,39 @@ func parseRouterRouteArg(value string) (core.Route, error) {
 	}, nil
 }
 
-// handles link <ep1> <ep2> [delay_ms]
+// handles link <ep1> <ep2> [delay_ms] [mtu=<n>]
 func (c *CLI) cmdLink(args []string) {
 	if len(args) < 2 {
-		fmt.Println("[ERROR] Usage: link <node1>[:<port>] <node2>[:<port>] [delay_ms]")
+		fmt.Println("[ERROR] Usage: link <node1>[:<port>] <node2>[:<port>] [delay_ms] [mtu=<n>]")
 		return
 	}
 	ep1, ep2 := args[0], args[1]
 	delay := 0
-	if len(args) >= 3 {
-		if _, err := fmt.Sscanf(args[2], "%d", &delay); err != nil || delay < 0 {
-			fmt.Printf("[ERROR] Invalid delay '%s'. Must be a non-negative integer (ms).\n", args[2])
-			return
+	mtu := 0 // use default (1500)
+
+	for _, arg := range args[2:] {
+		if key, value, ok := strings.Cut(arg, "="); ok {
+			switch strings.ToLower(key) {
+			case "mtu":
+				v, err := strconv.Atoi(value)
+				if err != nil || v <= 0 {
+					fmt.Printf("[ERROR] Invalid MTU '%s'. Must be a positive integer.\n", value)
+					return
+				}
+				mtu = v
+			default:
+				fmt.Printf("[ERROR] Unknown link option '%s'.\n", key)
+				return
+			}
+		} else {
+			if _, err := fmt.Sscanf(arg, "%d", &delay); err != nil || delay < 0 {
+				fmt.Printf("[ERROR] Invalid delay '%s'. Must be a non-negative integer (ms).\n", arg)
+				return
+			}
 		}
 	}
 
-	link, err := c.topology.Connect(ep1, ep2, delay)
+	link, err := c.topology.ConnectWithMTU(ep1, ep2, delay, mtu)
 	if err != nil {
 		fmt.Printf("[ERROR] %v\n", err)
 		return
