@@ -4,62 +4,62 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 	"strconv"
+	"strings"
 
 	"magi-system/internal/core"
 	"magi-system/internal/layer3"
 )
 
 type TopologyFile struct {
-	Hosts []HostConfig `json:"hosts"`
+	Hosts    []HostConfig   `json:"hosts"`
 	Switches []SwitchConfig `json:"switches"`
-	Routers []RouterConfig `json:"routers"`
-	Links []LinkConfig `json:"links"`
+	Routers  []RouterConfig `json:"routers"`
+	Links    []LinkConfig   `json:"links"`
 }
 
 type HostConfig struct {
-	Name string `json:"name"`
-	IPAddress string `json:"ip_address,omitempty"`
+	Name           string `json:"name"`
+	IPAddress      string `json:"ip_address,omitempty"`
 	DefaultGateway string `json:"default_gateway,omitempty"`
 }
 
 type SwitchConfig struct {
-	Name string `json:"name"`
-	NumPorts int `json:"num_ports,omitempty"`
-	VLANs []VLANConfig `json:"vlans,omitempty"`
+	Name     string       `json:"name"`
+	NumPorts int          `json:"num_ports,omitempty"`
+	VLANs    []VLANConfig `json:"vlans,omitempty"`
 }
 
 type VLANConfig struct {
-	Port int `json:"port"`
-	Mode string `json:"mode"`
-	VLANID int `json:"vlan_id,omitempty"`
+	Port   int    `json:"port"`
+	Mode   string `json:"mode"`
+	VLANID int    `json:"vlan_id,omitempty"`
 }
 
 type RouterConfig struct {
-	Name string `json:"name"`
-	Interfaces []RouterIfaceCfg `json:"interfaces,omitempty"`
+	Name         string            `json:"name"`
+	Interfaces   []RouterIfaceCfg  `json:"interfaces,omitempty"`
 	RoutingTable []RoutingEntryCfg `json:"routing_table,omitempty"`
 }
 
 type RouterIfaceCfg struct {
-	ID        int    `json:"id"`        
-	Port      int    `json:"port"`      
-	VLANID    int    `json:"vlan_id"`  
+	ID        int    `json:"id"`
+	Port      int    `json:"port"`
+	VLANID    int    `json:"vlan_id"`
 	IPAddress string `json:"ip_address,omitempty"`
 }
 
 type RoutingEntryCfg struct {
 	Destination string `json:"destination"`
-	NextHop string `json:"next_hop"`
-	Interface int `json:"interface"`
+	NextHop     string `json:"next_hop"`
+	Interface   int    `json:"interface"`
 }
 
 type LinkConfig struct {
 	Endpoints [2]string `json:"endpoints"`
-	Delay int `json:"delay"`
+	Delay     int       `json:"delay"`
+	MTU       int       `json:"mtu,omitempty"`
 }
-
 
 type Topology struct {
 	nodes map[string]*core.Node
@@ -71,7 +71,6 @@ func NewTopology() *Topology {
 		nodes: make(map[string]*core.Node),
 	}
 }
-
 
 func (t *Topology) AddNode(n *core.Node) error {
 	if _, exists := t.nodes[n.Name]; exists {
@@ -114,12 +113,15 @@ func (t *Topology) Nodes() []*core.Node {
 	return out
 }
 
-func (t *Topology) NodeCount() int { 
-	return len(t.nodes) 
+func (t *Topology) NodeCount() int {
+	return len(t.nodes)
 }
 
-
 func (t *Topology) Connect(endpointA, endpointB string, delayMs int) (*core.Link, error) {
+	return t.ConnectWithMTU(endpointA, endpointB, delayMs, 0)
+}
+
+func (t *Topology) ConnectWithMTU(endpointA, endpointB string, delayMs, mtu int) (*core.Link, error) {
 	ifaceA, err := t.resolveOrCreateInterface(endpointA)
 	if err != nil {
 		return nil, fmt.Errorf("endpoint %s: %w", endpointA, err)
@@ -128,7 +130,7 @@ func (t *Topology) Connect(endpointA, endpointB string, delayMs int) (*core.Link
 	if err != nil {
 		return nil, fmt.Errorf("endpoint %s: %w", endpointB, err)
 	}
-	link, err := core.NewLink(ifaceA, ifaceB, delayMs)
+	link, err := core.NewLinkWithMTU(ifaceA, ifaceB, delayMs, mtu)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +284,6 @@ func parseEndpointWithAuto(endpoint string) (nodeName, portName string, autoPort
 	return "", "", false, fmt.Errorf("invalid endpoint '%s'", endpoint)
 }
 
-
 func (t *Topology) Save(path string) error {
 	tf := &TopologyFile{}
 
@@ -336,10 +337,14 @@ func (t *Topology) Save(path string) error {
 		if link.EndpointA == nil || link.EndpointB == nil {
 			continue
 		}
-		tf.Links = append(tf.Links, LinkConfig{
+		lc := LinkConfig{
 			Endpoints: [2]string{link.EndpointA.FullName(), link.EndpointB.FullName()},
 			Delay:     link.DelayMs,
-		})
+		}
+		if link.MTU != 0 && link.MTU != core.DefaultMTU {
+			lc.MTU = link.MTU
+		}
+		tf.Links = append(tf.Links, lc)
 	}
 
 	data, err := json.MarshalIndent(tf, "", "  ")
@@ -370,6 +375,7 @@ func (t *Topology) Load(path string) error {
 			return err
 		}
 		layer3.AttachHostHooks(h)
+		layer3.AttachFragmentHooks(h)
 		layer3.AttachTCPHostHooks(h)
 	}
 
@@ -393,31 +399,34 @@ func (t *Topology) Load(path string) error {
 		r := core.NewRouter(cfg.Name)
 		for _, ifcfg := range cfg.Interfaces {
 			portName := fmt.Sprintf("%d", ifcfg.Port)
-			if r.GetInterface(portName) == nil { 
+			if r.GetInterface(portName) == nil {
 				if _, err := r.AddInterface(portName); err != nil {
 					return fmt.Errorf("router %s iface %s: %w", cfg.Name, portName, err)
 				}
 			}
 			logicalID := ifcfg.ID
-			if logicalID == 0 { logicalID = ifcfg.Port }
-			
+			if logicalID == 0 {
+				logicalID = ifcfg.Port
+			}
+
 			r.RouterInterfaces[logicalID] = core.RouterIfaceConfig{
 				Port:      ifcfg.Port,
-				VLANID:    ifcfg.VLANID,     
+				VLANID:    ifcfg.VLANID,
 				IPAddress: ifcfg.IPAddress,
 			}
 		}
 		for _, rt := range cfg.RoutingTable {
 			r.RoutingTable = append(r.RoutingTable, core.Route{
 				Destination: rt.Destination,
-				NextHop: rt.NextHop,
-				Interface: rt.Interface,
+				NextHop:     rt.NextHop,
+				Interface:   rt.Interface,
 			})
 		}
 		if err := t.AddNode(r.Node); err != nil {
 			return err
 		}
 		AttachDefaultRouterHooks(r)
+		layer3.AttachRouterFragmentHooks(r)
 	}
 
 	for i, lcfg := range tf.Links {
@@ -429,7 +438,7 @@ func (t *Topology) Load(path string) error {
 		if err != nil {
 			return fmt.Errorf("link[%d] endpoint B: %w", i, err)
 		}
-		link, err := core.NewLink(ifaceA, ifaceB, lcfg.Delay)
+		link, err := core.NewLinkWithMTU(ifaceA, ifaceB, lcfg.Delay, lcfg.MTU)
 		if err != nil {
 			return fmt.Errorf("link[%d]: %w", i, err)
 		}
@@ -527,7 +536,7 @@ func handleICMPError(event layer3.RouterHookEvent, errType string) {
 	// 5. Rute paket balasan kembali ke asal
 	route, err := layer3.LookupRoute(event.Router, errPacket.DestIP)
 	if err != nil {
-		return 
+		return
 	}
 
 	nextHop := route.NextHop
