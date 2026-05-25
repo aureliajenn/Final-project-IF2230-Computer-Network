@@ -12,6 +12,9 @@ import (
 	"magi-system/internal/layer4"
 )
 
+// called when an IP payload exceeds the link MTU and returns a list of fragmented IP payloads
+type FragmentHook func(deviceName string, ipPayload []byte, mtu int) ([][]byte, error)
+
 type Host struct {
 	*Node
 	IPAddress      string
@@ -20,6 +23,7 @@ type Host struct {
 	PacketQueue    map[string][][]byte
 
 	OnReceiveIPv4  func(host *Host, payload []byte)
+	OnFragmentIPv4 FragmentHook
 	portRegistry   map[uint16]bool
 	portHandlers   map[uint16]func([]byte, string)
 	portHandlersEx map[uint16]func([]byte, string, uint16) // (payload, srcIP, srcPort)
@@ -155,12 +159,12 @@ func (h *Host) UnbindPort(port uint16) error {
 	return nil
 }
 
-//returns a reference to the host's port mutex
+// returns a reference to the host's port mutex
 func (h *Host) PortMutex() *sync.Mutex {
 	return &h.portMutex
 }
 
-//checks whether a port is currently registered
+// checks whether a port is currently registered
 func (h *Host) IsPortInUse(port uint16) bool {
 	return h.portRegistry[port]
 }
@@ -170,41 +174,41 @@ func (h *Host) ReservePort(port uint16) {
 	h.portRegistry[port] = true
 }
 
-//marks a port as available and removes any handler
+// marks a port as available and removes any handler
 func (h *Host) ReleasePort(port uint16) {
 	delete(h.portRegistry, port)
 	delete(h.portHandlers, port)
 }
 
-//registers the callback for a port
+// registers the callback for a port
 func (h *Host) SetPortHandler(port uint16, handler func([]byte, string)) {
 	h.portMutex.Lock()
 	defer h.portMutex.Unlock()
 	h.portHandlers[port] = handler
 }
 
-//removes the callback for a port
+// removes the callback for a port
 func (h *Host) RemovePortHandler(port uint16) {
 	h.portMutex.Lock()
 	defer h.portMutex.Unlock()
 	delete(h.portHandlers, port)
 }
 
-//returns the handler for a given port
+// returns the handler for a given port
 func (h *Host) GetPortHandler(port uint16) func([]byte, string) {
 	h.portMutex.Lock()
 	defer h.portMutex.Unlock()
 	return h.portHandlers[port]
 }
 
-//registers an enhanced UDP handler that also receives the source port
+// registers an enhanced UDP handler that also receives the source port
 func (h *Host) SetPortHandlerEx(port uint16, handler func([]byte, string, uint16)) {
 	h.portMutex.Lock()
 	defer h.portMutex.Unlock()
 	h.portHandlersEx[port] = handler
 }
 
-//removes the enhanced handler for a port
+// removes the enhanced handler for a port
 func (h *Host) RemovePortHandlerEx(port uint16) {
 	h.portMutex.Lock()
 	defer h.portMutex.Unlock()
@@ -260,6 +264,36 @@ func ipv4ToUint32(ip string) (uint32, bool) {
 	return out, true
 }
 
+// handles fragmentation and sends IP payload(s) as Ethernet frame(s).
+func (h *Host) sendIPFrames(outIface *Interface, targetMAC string, payload []byte) {
+	link := outIface.GetLink()
+	if link == nil {
+		return
+	}
+
+	mtu := link.GetMTU()
+	payloads := [][]byte{payload}
+
+	if len(payload) > mtu && h.OnFragmentIPv4 != nil {
+		frags, err := h.OnFragmentIPv4(h.Name, payload, mtu)
+		if err != nil {
+			fmt.Printf("[L3: FRAG] Host %s fragmentation failed: %v\n", h.Name, err)
+			return
+		}
+		payloads = frags
+	}
+
+	for _, p := range payloads {
+		frame := &layer2.EthernetFrame{
+			DestinationMAC: targetMAC,
+			SourceMAC:      outIface.MAC,
+			EtherType:      layer2.EtherTypeIPv4,
+			Payload:        p,
+		}
+		outIface.Send(frame.ToBytes())
+	}
+}
+
 // Dipanggil oleh layer 3 saat ingin mengirim data
 func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 	ifaces := h.Interfaces()
@@ -281,15 +315,9 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 	// 1. Cek MAC tujuan sudah ada di ARP Cache
 	targetMAC, exists := h.ARPCache[nextHopIP]
 	if exists {
-		// Cache HIT! Bungkus ke Ethernet Frame dan kirim.
-		frame := &layer2.EthernetFrame{
-			DestinationMAC: targetMAC,
-			SourceMAC:      outIface.MAC,
-			EtherType:      layer2.EtherTypeIPv4,
-			Payload:        payload,
-		}
+		// Cache HIT! Bungkus ke Ethernet Frame dan kirim (with fragmentation).
 		fmt.Printf("[L2: IPv4] Host %s sending IP packet to %s via %s (Cache Hit: %s)\n", h.Name, targetIP, nextHopIP, targetMAC)
-		outIface.Send(frame.ToBytes())
+		h.sendIPFrames(outIface, targetMAC, payload)
 		return
 	}
 
@@ -316,7 +344,6 @@ func (h *Host) SendIPPacket(targetIP string, payload []byte) {
 	fmt.Printf("[L2: ARP] Host %s broadcasting ARP Request for %s...\n", h.Name, nextHopIP)
 	outIface.Send(frame.ToBytes())
 }
-
 
 func (h *Host) HandleReceive(iface *Interface, data []byte) {
 	// Bongkar byte menjadi Ethernet Frame
@@ -380,13 +407,7 @@ func (h *Host) HandleReceive(iface *Interface, data []byte) {
 				fmt.Printf("[L2: ARP] Host %s releasing %d queued packet(s) for %s\n", h.Name, len(queuedPackets), arp.SenderIP)
 
 				for _, payload := range queuedPackets {
-					outFrame := &layer2.EthernetFrame{
-						DestinationMAC: arp.SenderMAC,
-						SourceMAC:      iface.MAC,
-						EtherType:      layer2.EtherTypeIPv4,
-						Payload:        payload,
-					}
-					iface.Send(outFrame.ToBytes())
+					h.sendIPFrames(iface, arp.SenderMAC, payload)
 				}
 				// 3. Hapus antrean karena sudah dikirim semua
 				delete(h.PacketQueue, arp.SenderIP)
@@ -634,6 +655,7 @@ type Router struct {
 	ReceiveHandler   func(*Interface, []byte)
 	ARPCache         map[string]string
 	PacketQueue      map[string][][]byte
+	OnFragmentIPv4   FragmentHook
 	ACLs             map[int][]ACLRule
 	ACLBindings      map[int]ACLBinding
 }
@@ -650,7 +672,6 @@ func NewRouter(name string) *Router {
 	r.Node.Device = r
 	return r
 }
-
 
 func (r *Router) HandleReceive(iface *Interface, data []byte) {
 	frame, err := layer2.EthernetFrameFromBytes(data)
@@ -674,7 +695,9 @@ func (r *Router) HandleReceive(iface *Interface, data []byte) {
 		var activeSubConfig *RouterIfaceConfig
 		for _, config := range r.RouterInterfaces {
 			confPort := config.Port
-			if confPort == 0 { confPort = physicalPortNum } 
+			if confPort == 0 {
+				confPort = physicalPortNum
+			}
 
 			if confPort == physicalPortNum && config.VLANID == incomingVLAN {
 				c := config
@@ -744,7 +767,9 @@ func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []
 	}
 
 	physicalPort := subConfig.Port
-	if physicalPort == 0 { physicalPort = outSubIfaceID }
+	if physicalPort == 0 {
+		physicalPort = outSubIfaceID
+	}
 
 	outIfaceName := strconv.Itoa(physicalPort)
 	outIface := r.GetInterface(outIfaceName)
@@ -759,22 +784,42 @@ func (r *Router) ForwardIPPacket(outSubIfaceID int, nextHopIP string, payload []
 		vlanIDPtr = &vID
 	}
 
+	// Check MTU and fragment if needed
+	link := outIface.GetLink()
+	mtu := DefaultMTU
+	if link != nil {
+		mtu = link.GetMTU()
+	}
+
+	payloads := [][]byte{payload}
+	if len(payload) > mtu && r.OnFragmentIPv4 != nil {
+		frags, err := r.OnFragmentIPv4(r.Name, payload, mtu)
+		if err != nil {
+			fmt.Printf("[L3: FRAG] Router %s fragmentation failed: %v\n", r.Name, err)
+			return
+		}
+		payloads = frags
+	}
+
 	targetMAC, exists := r.ARPCache[nextHopIP]
 	if exists {
-		frame := &layer2.EthernetFrame{
-			DestinationMAC: targetMAC,
-			SourceMAC:      outIface.MAC,
-			EtherType:      layer2.EtherTypeIPv4,
-			VLANID:         vlanIDPtr,
-			Payload:        payload,
-		}
 		fmt.Printf("[L3: IPv4] Router %s forwarding packet to %s via interface %d (next hop %s)\n", r.Name, nextHopIP, outSubIfaceID, nextHopIP)
-		outIface.Send(frame.ToBytes())
+		for _, p := range payloads {
+			frame := &layer2.EthernetFrame{
+				DestinationMAC: targetMAC,
+				SourceMAC:      outIface.MAC,
+				EtherType:      layer2.EtherTypeIPv4,
+				VLANID:         vlanIDPtr,
+				Payload:        p,
+			}
+			outIface.Send(frame.ToBytes())
+		}
 		return
 	}
 
+	// ARP cache miss — queue all payloads
 	fmt.Printf("[L2: ARP] Router %s queueing IP packet for next hop %s (Cache Miss)\n", r.Name, nextHopIP)
-	r.PacketQueue[nextHopIP] = append(r.PacketQueue[nextHopIP], payload)
+	r.PacketQueue[nextHopIP] = append(r.PacketQueue[nextHopIP], payloads...)
 	cleanIP := strings.Split(subConfig.IPAddress, "/")[0]
 	arpReq := &layer2.ARPMessage{
 		Opcode:    layer2.ARPOpcodeRequest,
