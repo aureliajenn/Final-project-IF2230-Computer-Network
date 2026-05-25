@@ -424,6 +424,57 @@ func NewSwitch(name string) *Switch {
 	return s
 }
 
+func (s *Switch) ValidateConfig() error {
+	if s == nil {
+		return fmt.Errorf("switch is nil")
+	}
+
+	if s.NumPorts < 0 {
+		return fmt.Errorf("switch %s num_ports must be non-negative", s.Name)
+	}
+
+	seenPorts := make(map[int]bool)
+	for _, vlan := range s.VLANs {
+		if vlan.Port <= 0 {
+			return fmt.Errorf("switch %s vlan port must be positive", s.Name)
+		}
+
+		if seenPorts[vlan.Port] {
+			return fmt.Errorf("switch %s has duplicate VLAN config for port %d", s.Name, vlan.Port)
+		}
+		seenPorts[vlan.Port] = true
+
+		if s.NumPorts > 0 && vlan.Port > s.NumPorts {
+			return fmt.Errorf("switch %s vlan port %d exceeds num_ports %d", s.Name, vlan.Port, s.NumPorts)
+		}
+
+		mode := strings.ToLower(strings.TrimSpace(vlan.Mode))
+		if mode == "" {
+			mode = "access"
+		}
+
+		switch mode {
+		case "access":
+			vlanID := vlan.VLANID
+			if vlanID == 0 {
+				vlanID = 1
+			}
+			if vlanID < 1 || vlanID > int(layer2.MaxVLANID) {
+				return fmt.Errorf("switch %s access port %d has invalid vlan_id %d", s.Name, vlan.Port, vlan.VLANID)
+			}
+
+		case "trunk":
+			if vlan.VLANID != 0 {
+				return fmt.Errorf("switch %s trunk port %d must not set vlan_id", s.Name, vlan.Port)
+			}
+
+		default:
+			return fmt.Errorf("switch %s port %d has invalid VLAN mode %q", s.Name, vlan.Port, vlan.Mode)
+		}
+	}
+
+	return nil
+}
 
 // getPortConfig mengambil konfigurasi VLAN untuk sebuah port switch.
 // Jika port tidak dikonfigurasi eksplisit, port dianggap access port di VLAN 1.
