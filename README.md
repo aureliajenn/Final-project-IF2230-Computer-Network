@@ -1,20 +1,12 @@
 # MAGI System: OSI Layer Network Simulator
 
-***(Silahkan merombak file README.md ini sepuasnya kalian)***
+## Deskripsi Singkat
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TomaszRewak/MAGI/master/examples/example_1.gif" width=800/>
-</p>
-
-**STATUS: DARURAT LEVEL 1 (SITUASI MERAH)**
-
-**LOKASI: Markas Besar NERV, Tokyo-3 (Geofront)**
-
-Malaikat ke-11, Ireul, telah menginfeksi dan menghancurkan seluruh protokol komunikasi standar NERV. Komandan Ikari telah memberikan mandat mutlak: kru teknis elit Divisi Jaringan harus membangun kembali seluruh sistem komunikasi MAGI dari titik nol. Kehancuran Tokyo-3 menanti jika ada satu *bit* saja yang salah dalam implementasi ini.
+Magi System: OSI Layer Network Simulator merupakan proyek pengembangan simulator jaringan berdasarkan arsitektur OSI layer yang dibangun tanpa menggunakan library jaringan bawaan. Simulator mmeiliki mekanisme komunikasi jaringan mulai dari Data Link Layer hingga Application Layer, termasuk protokol seperti Ethernet, ARP, IPv4, TCP/UDP, DHCP, DNS, dan HTTP. Simulator dijalankan melalui antarmuka CLI interaktif yang mendukung pembuatan topologi, pengiriman paket, routing, hingga simulasi layanan jaringan secara realistis.
 
 ## Prerequisites & Setup
 
-* **Bahasa Pemrograman:** [Isi dengan bahasa pilihan kelompok Anda, e.g., Python, C++, Go].
+* **Bahasa Pemrograman:** Go
 * Pilihan bahasa pemrograman memengaruhi *Language Multiplier* pada penilaian akhir.
 * Penggunaan *Large Language Models* (LLM) diizinkan sebagai asisten belajar, namun setiap baris kode wajib dipahami seutuhnya.
 * Gagal menjelaskan alur eksekusi saat demonstrasi akan dianggap sebagai plagiarisme.
@@ -29,20 +21,16 @@ Malaikat ke-11, Ireul, telah menginfeksi dan menghancurkan seluruh protokol komu
 
 ## Daftar Periksa Pencapaian (Milestones)
 
-Centang (*checklist*) kotak di bawah ini sesuai dengan *layer* yang telah kelompok kalian selesaikan:
-
-* [ ] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (*Interface*, *Link*), struktur dasar *Packet* yang mendukung konversi ke *byte* mentah, dan memuat topologi JSON.
-* [ ] **Milestone 1: Data Link Layer (L2)** - Implementasi *Ethernet Frame*, logika *Switching* (*VLAN-aware*), dan antrean IP Packet menggunakan *ARP Cache*.
-* [ ] **Milestone 2: Network Layer (L3)** - Implementasi resolusi *Longest Prefix Match Routing*, *Inter-VLAN Routing*, modifikasi parameter TTL, kalkulasi *Checksum* IPv4, dan pengiriman *ICMP Error Messages*.
-* [ ] **Milestone 3: Transport Layer (L4)** - Penyusunan *State Machine* TCP (*3-Way Handshake*, *Receive Buffers*, *4-Way Teardown*), protokol UDP, dan kalkulasi *Pseudo-Header*.
-* [ ] **Milestone 4: Application Layer (L7)** - Pembuatan *Wrapper API* `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-* [ ] **Milestone 5: Fitur Bonus** - [Sebutkan fitur lanjutan yang kelompok Anda targetkan, misal: *Topology Visualizer*, *IP Fragmentation*, *ACL*, *NAT/PAT*, *RIPv2*, atau *Asynchronous Engine*].
+* [x] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (*Interface*, *Link*), struktur dasar *Packet* yang mendukung konversi ke *byte* mentah, dan memuat topologi JSON.
+* [x] **Milestone 1: Data Link Layer (L2)** - Implementasi *Ethernet Frame*, logika *Switching* (*VLAN-aware*), dan antrean IP Packet menggunakan *ARP Cache*.
+* [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi *Longest Prefix Match Routing*, *Inter-VLAN Routing*, modifikasi parameter TTL, kalkulasi *Checksum* IPv4, dan pengiriman *ICMP Error Messages*.
+* [x] **Milestone 3: Transport Layer (L4)** - Penyusunan *State Machine* TCP (*3-Way Handshake*, *Receive Buffers*, *4-Way Teardown*), protokol UDP, dan kalkulasi *Pseudo-Header*.
+* [x] **Milestone 4: Application Layer (L7)** - Pembuatan *Wrapper API* `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
+* [x] **Milestone 5: Fitur Bonus** - Implementasi fitur bonus pada IP Fragmentation, ACL, NAT/PAT
 
 ## Pembagian Tugas
 
-[Deskripsikan dengan jelas anggota kelompok dan *milestone* yang mereka kerjakan, ini wajib diisi sesuai instruksi pengumpulan repositori.]
-
-* **Anggota 1 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 2 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 3 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 4/5 (NIM):** [Bagian yang dikerjakan]
+* **Niko Samuel Simanjuntak (13524029):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (ACL)
+* **Aurelia Jennifer Gunawan (13524089):** Milestone 0, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (IP Fragmentation)
+* **Reinesn Silitonga (13524093):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (NAT/PAT)
+* **Jingglang Galih Rinenggan (13524095):** Milestone 3, Milestone 4, MIlestone 5 (GUI)
