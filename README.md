@@ -1,4 +1,4 @@
-# MAGI System: OSI Layer Network Simulator
+# GOUGU Packet Tracer: OSI Layer Network Simulator
 
 ## Daftar Isi
 
