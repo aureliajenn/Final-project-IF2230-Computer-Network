@@ -106,6 +106,8 @@ func (c *CLI) Dispatch(line string) bool {
 	case "load":
 		c.cmdLoad(args)
 
+	case "rip":
+		c.cmdRIP(args)
 	case "visualize":
 		c.cmdVisualize(args)
 
@@ -220,6 +222,11 @@ Available commands:
   <router> nat show                 Print the current NAT translation table
   <router> nat clear                Clear all NAT entries (keep NAT enabled)
 
+  rip enable [all|router]            Enable RIP on all routers or one router
+  rip disable [all|router]           Disable RIP on all routers or one router
+  rip run [rounds]                   Run RIP routing update rounds
+  rip clear                          Remove all learned RIP routes
+  rip status                         Print RIP status for all routers
   visualize [filename]              Export topology as interactive HTML graph (default: topology.html)
 
   help                              Show this message
@@ -579,6 +586,7 @@ func (c *CLI) cmdLink(args []string) {
 		return
 	}
 	fmt.Printf("[OK] Linked: %s\n", link.String())
+	c.refreshRIPAfterTopologyChange("link")
 }
 
 // handles unlink <ep1> <ep2>
@@ -592,6 +600,7 @@ func (c *CLI) cmdUnlink(args []string) {
 		return
 	}
 	fmt.Printf("[OK] Unlinked %s <-> %s.\n", args[0], args[1])
+	c.refreshRIPAfterTopologyChange("unlink")
 }
 
 // prints a summary of all nodes and links.
@@ -919,8 +928,8 @@ func (c *CLI) cmdRoute(args []string) {
 	}
 
 	fmt.Printf("\n  Routing Table for Router: %s\n", router.Name)
-	fmt.Printf("%-18s | %-18s | %-9s\n", "Destination", "Next Hop", "Interface")
-	fmt.Println(strings.Repeat("-", 55))
+	fmt.Printf("%-18s | %-18s | %-9s | %-6s | %-8s\n", "Destination", "Next Hop", "Interface", "Metric", "Source")
+	fmt.Println(strings.Repeat("-", 78))
 
 	if len(router.RoutingTable) == 0 {
 		fmt.Println("(empty)")
@@ -930,8 +939,18 @@ func (c *CLI) cmdRoute(args []string) {
 			if nextHop == "" {
 				nextHop = "direct"
 			}
-			fmt.Printf("%-18s | %-18s | %-9d\n",
-				route.Destination, nextHop, route.Interface)
+
+			source := route.Source
+			if source == "" {
+				source = core.RouteSourceStatic
+			}
+
+			metric := route.Metric
+			if metric == 0 {
+				metric = 1
+			}
+
+			fmt.Printf("%-18s | %-18s | %-9d | %-6d | %-8s\n", route.Destination, nextHop, route.Interface, metric, source)
 		}
 	}
 	fmt.Println()
@@ -1724,4 +1743,122 @@ func (c *CLI) cmdNATClear(router *core.Router) {
 	}
 	router.NATTable.Clear()
 	fmt.Printf("[OK] NAT table cleared on %s.\n", router.Name)
+}
+
+func (c *CLI) cmdRIP(args []string) {
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: rip <enable|disable|run|clear|status> ...")
+		return
+	}
+
+	switch strings.ToLower(args[0]) {
+	case "enable":
+		target := "all"
+		if len(args) > 1 {
+			target = args[1]
+		}
+
+		if strings.EqualFold(target, "all") {
+			count := c.topology.SetRIPEnabledAll(true)
+			fmt.Printf("[OK] RIP enabled on %d router(s).\n", count)
+			return
+		}
+
+		if err := c.topology.SetRIPEnabled(target, true); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Printf("[OK] RIP enabled on %s.\n", target)
+
+	case "disable":
+		target := "all"
+		if len(args) > 1 {
+			target = args[1]
+		}
+
+		if strings.EqualFold(target, "all") {
+			count := c.topology.SetRIPEnabledAll(false)
+			fmt.Printf("[OK] RIP disabled on %d router(s).\n", count)
+			return
+		}
+
+		if err := c.topology.SetRIPEnabled(target, false); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Printf("[OK] RIP disabled on %s.\n", target)
+
+	case "run":
+		rounds := 0
+		if len(args) > 1 {
+			v, err := strconv.Atoi(args[1])
+			if err != nil || v <= 0 {
+				fmt.Println("[ERROR] Usage: rip run [rounds]")
+				return
+			}
+			rounds = v
+		}
+
+		if err := c.topology.RunRIP(rounds); err != nil {
+			fmt.Printf("[ERROR] %v\n", err)
+			return
+		}
+		fmt.Println("[OK] RIP update complete.")
+
+	case "clear":
+		removed := c.topology.ClearRIPRoutes()
+		fmt.Printf("[OK] Removed %d RIP route(s).\n", removed)
+
+	case "status":
+		c.cmdRIPStatus()
+
+	default:
+		fmt.Println("[ERROR] Usage: rip <enable|disable|run|clear|status> ...")
+	}
+}
+
+func (c *CLI) cmdRIPStatus() {
+	statuses := c.topology.RIPStatuses()
+
+	fmt.Println("\nRIP Status")
+	if len(statuses) == 0 {
+		fmt.Println("  (no routers)")
+		fmt.Println()
+		return
+	}
+
+	fmt.Printf("%-12s | %-8s | %-14s\n", "Router", "Enabled", "Learned Routes")
+	fmt.Println(strings.Repeat("-", 41))
+
+	for _, status := range statuses {
+		enabled := "no"
+		if status.Enabled {
+			enabled = "yes"
+		}
+
+		fmt.Printf("%-12s | %-8s | %-14d\n",
+			status.Router, enabled, status.LearnedRoutes)
+	}
+	fmt.Println()
+}
+
+func (c *CLI) refreshRIPAfterTopologyChange(reason string) {
+	hasRIP := false
+	for _, status := range c.topology.RIPStatuses() {
+		if status.Enabled {
+			hasRIP = true
+			break
+		}
+	}
+
+	if !hasRIP {
+		return
+	}
+
+	fmt.Printf("[RIP] Topology changed after %s; recalculating routes...\n", reason)
+	if err := c.topology.RunRIP(0); err != nil {
+		fmt.Printf("[RIP] Automatic update failed: %v\n", err)
+		return
+	}
+	fmt.Println("[RIP] Automatic update complete.")
 }

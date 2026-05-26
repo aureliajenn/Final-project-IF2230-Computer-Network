@@ -637,10 +637,17 @@ type ACLBinding struct {
 	OutACL int
 }
 
+const (
+	RouteSourceStatic = "static"
+	RouteSourceRIP    = "rip"
+)
+
 type Route struct {
 	Destination string
 	NextHop     string
 	Interface   int
+	Metric      int
+	Source      string
 }
 
 type RouterIfaceConfig struct {
@@ -653,6 +660,7 @@ type Router struct {
 	*Node
 	RouterInterfaces map[int]RouterIfaceConfig
 	RoutingTable     []Route
+	RIPEnabled       bool
 	ReceiveHandler   func(*Interface, []byte)
 	ARPCache         map[string]string
 	PacketQueue      map[string][][]byte

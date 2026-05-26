@@ -322,6 +322,10 @@ func (t *Topology) Save(path string) error {
 				}
 
 				for _, rt := range r.RoutingTable {
+					if rt.Source == core.RouteSourceRIP {
+						continue
+					}
+
 					rc.RoutingTable = append(rc.RoutingTable, RoutingEntryCfg{
 						Destination: rt.Destination,
 						NextHop:     rt.NextHop,
@@ -420,6 +424,8 @@ func (t *Topology) Load(path string) error {
 				Destination: rt.Destination,
 				NextHop:     rt.NextHop,
 				Interface:   rt.Interface,
+				Metric:      1,
+				Source:      core.RouteSourceStatic,
 			})
 		}
 		if err := t.AddNode(r.Node); err != nil {
