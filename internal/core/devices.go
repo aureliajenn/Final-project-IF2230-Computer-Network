@@ -637,10 +637,18 @@ type ACLBinding struct {
 	OutACL int
 }
 
+const (
+	RouteSourceStatic = "static"
+	RouteSourceRIP    = "rip"
+)
+
 type Route struct {
 	Destination string
 	NextHop     string
 	Interface   int
+	Metric      int
+	Source      string
+	RIPEnabled  bool
 }
 
 type RouterIfaceConfig struct {
