@@ -65,7 +65,11 @@ tugas-besar-jarkom-gougupackettracer
 │   ├── middleboxes/
 │   │   └── nat.go                
 │   └── utils/
-│       └── .gitkeep              # Placeholder folder utilitas
+│       ├── html.go               # Topology visualizer — GenerateHTML()
+│       ├── template.html         # Interactive HTML graph template
+│       ├── pc.png                # Host node icon
+│       ├── router.png            # Router node icon
+│       └── switch.png            # Switch node icon
 ├── test/                         
 │   ├── acl_test_baseline.txt
 │   ├── acl_test_icmp_deny_in.txt
@@ -84,7 +88,7 @@ tugas-besar-jarkom-gougupackettracer
 ├── Makefile                    
 ├── go.mod                        
 ├── topology.json                 
-└── README.md                     
+└── README.md                    
 ```
 
 ## Prerequisites & Setup
