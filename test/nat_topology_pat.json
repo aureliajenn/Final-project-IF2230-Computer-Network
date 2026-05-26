@@ -1,0 +1,36 @@
+{
+  "hosts": [
+    {
+      "name": "H1",
+      "ip_address": "192.168.1.10/24",
+      "default_gateway": "192.168.1.1"
+    },
+    {
+      "name": "H3",
+      "ip_address": "192.168.2.10/24",
+      "default_gateway": "192.168.2.1"
+    },
+    {
+      "name": "H2",
+      "ip_address": "203.0.113.5/24",
+      "default_gateway": "203.0.113.1"
+    }
+  ],
+  "switches": [],
+  "routers": [
+    {
+      "name": "R1",
+      "interfaces": [
+        { "id": 1, "port": 1, "ip_address": "192.168.1.1/24" },
+        { "id": 3, "port": 3, "ip_address": "192.168.2.1/24" },
+        { "id": 2, "port": 2, "ip_address": "203.0.113.1/24" }
+      ],
+      "routing_table": []
+    }
+  ],
+  "links": [
+    { "endpoints": ["H1:1", "R1:1"], "delay": 5 },
+    { "endpoints": ["H3:1", "R1:3"], "delay": 5 },
+    { "endpoints": ["H2:1", "R1:2"], "delay": 5 }
+  ]
+}
