@@ -581,6 +581,7 @@ func (c *CLI) cmdLink(args []string) {
 		return
 	}
 	fmt.Printf("[OK] Linked: %s\n", link.String())
+	c.refreshRIPAfterTopologyChange("link")
 }
 
 // handles unlink <ep1> <ep2>
@@ -594,6 +595,7 @@ func (c *CLI) cmdUnlink(args []string) {
 		return
 	}
 	fmt.Printf("[OK] Unlinked %s <-> %s.\n", args[0], args[1])
+	c.refreshRIPAfterTopologyChange("unlink")
 }
 
 // prints a summary of all nodes and links.
@@ -1819,4 +1821,25 @@ func (c *CLI) cmdRIPStatus() {
 			status.Router, enabled, status.LearnedRoutes)
 	}
 	fmt.Println()
+}
+
+func (c *CLI) refreshRIPAfterTopologyChange(reason string) {
+	hasRIP := false
+	for _, status := range c.topology.RIPStatuses() {
+		if status.Enabled {
+			hasRIP = true
+			break
+		}
+	}
+
+	if !hasRIP {
+		return
+	}
+
+	fmt.Printf("[RIP] Topology changed after %s; recalculating routes...\n", reason)
+	if err := c.topology.RunRIP(0); err != nil {
+		fmt.Printf("[RIP] Automatic update failed: %v\n", err)
+		return
+	}
+	fmt.Println("[RIP] Automatic update complete.")
 }
