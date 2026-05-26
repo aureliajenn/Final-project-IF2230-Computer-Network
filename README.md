@@ -3,18 +3,89 @@
 ## Daftar Isi
 
 1. [Deskripsi Singkat](#deskripsi-singkat)
-2. [Prerequisites & Setup](#prerequisites--setup)
+2. [Struktur Project](#struktur-project)
+3. [Prerequisites & Setup](#prerequisites--setup)
    * [Prerequisites](#prerequisites)
    * [Setup](#setup)
-3. [Cara Menjalankan Program](#cara-menjalankan-program)
+4. [Cara Menjalankan Program](#cara-menjalankan-program)
    * [Menjalankan Program dengan `make`](#1-menjalankan-program-dengan-make)
    * [Menjalankan Program tanpa `make`](#2-menjalankan-program-tanpa-make)
-4. [Daftar Periksa Pencapaian (Milestones)](#daftar-periksa-pencapaian-milestones)
-5. [Pembagian Tugas](#pembagian-tugas)
+5. [Daftar Periksa Pencapaian (Milestones)](#daftar-periksa-pencapaian-milestones)
+6. [Pembagian Tugas](#pembagian-tugas)
 
 ## Deskripsi Singkat
 
-Magi System: OSI Layer Network Simulator merupakan proyek pengembangan simulator jaringan berdasarkan arsitektur OSI layer yang dibangun tanpa menggunakan library jaringan bawaan. Simulator mmeiliki mekanisme komunikasi jaringan mulai dari Data Link Layer hingga Application Layer, termasuk protokol seperti Ethernet, ARP, IPv4, TCP/UDP, DHCP, DNS, dan HTTP. Simulator dijalankan melalui antarmuka CLI interaktif yang mendukung pembuatan topologi, pengiriman paket, routing, hingga simulasi layanan jaringan secara realistis.
+Magi System: OSI Layer Network Simulator merupakan proyek pengembangan simulator jaringan berdasarkan arsitektur OSI layer yang dibangun tanpa menggunakan library jaringan bawaan. Simulator memiliki mekanisme komunikasi jaringan mulai dari Data Link Layer hingga Application Layer, termasuk protokol seperti Ethernet, ARP, IPv4, TCP/UDP, DHCP, DNS, dan HTTP. Simulator dijalankan melalui antarmuka CLI interaktif yang mendukung pembuatan topologi, pengiriman paket, routing, hingga simulasi layanan jaringan secara realistis.
+
+## Struktur Project
+
+```
+tugas-besar-jarkom-gougupackettracer
+├── bin/                          
+│   └── magi                      
+├── cmd/
+│   └── magi/
+│       └── main.go               
+├── internal/                     
+│   ├── cli/
+│   │   └── cli.go                
+│   ├── config/
+│   │   └── loader.go             
+│   ├── core/
+│   │   ├── devices.go            
+│   │   ├── interface.go          
+│   │   ├── link.go               
+│   │   ├── node.go               
+│   │   └── packet.go             
+│   ├── gui/
+│   │   └── .gitkeep              # Placeholder folder GUI
+│   ├── layer2/
+│   │   ├── arp.go                
+│   │   └── ethernet.go           
+│   ├── layer3/
+│   │   ├── icmp.go               
+│   │   ├── ipv4.go               
+│   │   ├── nat_helper.go         
+│   │   ├── router.go             
+│   │   ├── tcp_helper.go         
+│   │   ├── traceroute.go         
+│   │   └── udp_helper.go         
+│   ├── layer4/
+│   │   ├── tcp.go                
+│   │   ├── tcp_socket.go         
+│   │   └── udp.go                
+│   ├── layer7/
+│   │   ├── dhcp.go               
+│   │   ├── dhcp_server.go        
+│   │   ├── dns.go                
+│   │   ├── dns_server.go         
+│   │   ├── http.go               
+│   │   ├── magi_socket.go        
+│   │   └── service_manager.go    
+│   ├── middleboxes/
+│   │   └── nat.go                
+│   └── utils/
+│       └── .gitkeep              # Placeholder folder utilitas
+├── test/                         
+│   ├── acl_test_baseline.txt
+│   ├── acl_test_icmp_deny_in.txt
+│   ├── acl_test_icmp_deny_out.txt
+│   ├── acl_test_tcp_http_deny_in.txt
+│   ├── acl_test_udp_dns_deny_in.txt
+│   ├── acl_topology.json
+│   ├── frag_test.txt
+│   ├── nat_test_clear_disable.txt
+│   ├── nat_test_http.txt
+│   ├── nat_test_pat.txt
+│   ├── nat_topology.json
+│   ├── nat_topology_pat.json
+│   ├── test_no_route.json
+│   └── topology2.json
+├── Makefile                    
+├── go.mod                        
+├── topology.json                 
+└── README.md                     
+```
 
 ## Prerequisites & Setup
 
@@ -78,11 +149,11 @@ Setelah program berhasil dijalankan, Anda akan masuk ke dalam mode *interactive 
 * [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi *Longest Prefix Match Routing*, *Inter-VLAN Routing*, modifikasi parameter TTL, kalkulasi *Checksum* IPv4, dan pengiriman *ICMP Error Messages*.
 * [x] **Milestone 3: Transport Layer (L4)** - Penyusunan *State Machine* TCP (*3-Way Handshake*, *Receive Buffers*, *4-Way Teardown*), protokol UDP, dan kalkulasi *Pseudo-Header*.
 * [x] **Milestone 4: Application Layer (L7)** - Pembuatan *Wrapper API* `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-* [x] **Milestone 5: Fitur Bonus** - Implementasi fitur bonus pada IP Fragmentation, ACL, NAT/PAT
+* [x] **Milestone 5: Fitur Bonus** - Implementasi fitur bonus pada IP Fragmentation, ACL, NAT/PAT, GUI
 
 ## Pembagian Tugas
 
 * **Niko Samuel Simanjuntak (13524029):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (ACL)
 * **Aurelia Jennifer Gunawan (13524089):** Milestone 0, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (IP Fragmentation)
-* **Reinesn Silitonga (13524093):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (NAT/PAT)
-* **Jingglang Galih Rinenggan (13524095):** Milestone 3, Milestone 4, MIlestone 5 (GUI)
+* **Reinsen Silitonga (13524093):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (NAT/PAT)
+* **Jingglang Galih Rinenggan (13524095):** Milestone 3, Milestone 4, Milestone 5 (GUI)
