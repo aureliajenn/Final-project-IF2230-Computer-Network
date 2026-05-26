@@ -907,8 +907,8 @@ func (c *CLI) cmdRoute(args []string) {
 	}
 
 	fmt.Printf("\n  Routing Table for Router: %s\n", router.Name)
-	fmt.Printf("%-18s | %-18s | %-9s\n", "Destination", "Next Hop", "Interface")
-	fmt.Println(strings.Repeat("-", 55))
+	fmt.Printf("%-18s | %-18s | %-9s | %-6s | %-8s\n", "Destination", "Next Hop", "Interface", "Metric", "Source")
+	fmt.Println(strings.Repeat("-", 78))
 
 	if len(router.RoutingTable) == 0 {
 		fmt.Println("(empty)")
@@ -918,8 +918,18 @@ func (c *CLI) cmdRoute(args []string) {
 			if nextHop == "" {
 				nextHop = "direct"
 			}
-			fmt.Printf("%-18s | %-18s | %-9d\n",
-				route.Destination, nextHop, route.Interface)
+
+			source := route.Source
+			if source == "" {
+				source = core.RouteSourceStatic
+			}
+
+			metric := route.Metric
+			if metric == 0 {
+				metric = 1
+			}
+
+			fmt.Printf("%-18s | %-18s | %-9d | %-6d | %-8s\n", route.Destination, nextHop, route.Interface, metric, source)
 		}
 	}
 	fmt.Println()
