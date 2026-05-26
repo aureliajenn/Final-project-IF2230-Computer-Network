@@ -450,6 +450,11 @@ func (t *Topology) Load(path string) error {
 func AttachDefaultRouterHooks(r *core.Router) {
 	layer3.AttachRouterHooks(r, layer3.RouterHooks{
 		OnForward: func(event layer3.RouterHookEvent) {
+			// Post-routing SNAT: translate src IP/port for traffic leaving via the outside interface.
+			if event.Router.NATTable != nil &&
+				event.Result.OutInterface == event.Router.NATTable.OutsideIfaceID {
+				layer3.ApplySNAT(event.Router.NATTable, event.Result.Packet)
+			}
 			event.Router.ForwardIPPacket(
 				event.Result.OutInterface,
 				event.Result.NextHopIP,

@@ -1,0 +1,11 @@
+load nat_topology.json
+R1 nat enable 203.0.113.1 1 2
+R1 nat show
+H2 http_server start .
+H1 http_get 203.0.113.5
+R1 nat show
+R1 nat clear
+R1 nat show
+R1 nat disable
+R1 nat show
+quit

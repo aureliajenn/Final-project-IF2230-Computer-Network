@@ -3,13 +3,14 @@ package core
 import (
 	"fmt"
 	"math/rand"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sort"
 
 	"magi-system/internal/layer2"
 	"magi-system/internal/layer4"
+	"magi-system/internal/middleboxes"
 )
 
 // called when an IP payload exceeds the link MTU and returns a list of fragmented IP payloads
@@ -658,6 +659,7 @@ type Router struct {
 	OnFragmentIPv4   FragmentHook
 	ACLs             map[int][]ACLRule
 	ACLBindings      map[int]ACLBinding
+	NATTable         *middleboxes.NATTable
 }
 
 func NewRouter(name string) *Router {
