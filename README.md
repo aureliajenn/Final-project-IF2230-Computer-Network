@@ -153,11 +153,11 @@ Setelah program berhasil dijalankan, Anda akan masuk ke dalam mode *interactive 
 * [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi *Longest Prefix Match Routing*, *Inter-VLAN Routing*, modifikasi parameter TTL, kalkulasi *Checksum* IPv4, dan pengiriman *ICMP Error Messages*.
 * [x] **Milestone 3: Transport Layer (L4)** - Penyusunan *State Machine* TCP (*3-Way Handshake*, *Receive Buffers*, *4-Way Teardown*), protokol UDP, dan kalkulasi *Pseudo-Header*.
 * [x] **Milestone 4: Application Layer (L7)** - Pembuatan *Wrapper API* `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-* [x] **Milestone 5: Fitur Bonus** - Implementasi fitur bonus pada IP Fragmentation, ACL, NAT/PAT
+* [x] **Milestone 5: Fitur Bonus** - Implementasi fitur bonus pada IP Fragmentation, ACL, NAT/PAT, Dynamic Routing RIPv2, Topology Visualizer
 
 ## Pembagian Tugas
 
-* **Niko Samuel Simanjuntak (13524029):** Milestone 1, Milestone 2, Milestone 3, Milestone 5 (ACL)
+* **Niko Samuel Simanjuntak (13524029):** Milestone 1, Milestone 2, Milestone 3, Milestone 5 (ACL, Dynamic Routing RIPv2)
 * **Aurelia Jennifer Gunawan (13524089):** Milestone 0, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (IP Fragmentation)
-* **Reinsen Silitonga (13524093):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (NAT/PAT)
+* **Reinsen Silitonga (13524093):** Milestone 1, Milestone 2, Milestone 3, Milestone 4, Milestone 5 (NAT/PAT, Topology Visualizer)
 * **Jingglang Galih Rinenggan (13524095):** Milestone 3, Milestone 4
