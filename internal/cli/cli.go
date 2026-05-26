@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"magi-system/internal/layer3"
 	"magi-system/internal/layer7"
 	"magi-system/internal/middleboxes"
+	"magi-system/internal/utils"
 )
 
 type CLI struct {
@@ -103,6 +105,9 @@ func (c *CLI) Dispatch(line string) bool {
 
 	case "load":
 		c.cmdLoad(args)
+
+	case "visualize":
+		c.cmdVisualize(args)
 
 	default:
 		if n := c.topology.GetNode(tokens[0]); n != nil {
@@ -214,6 +219,8 @@ Available commands:
   <router> nat disable              Disable NAT and remove the translation table
   <router> nat show                 Print the current NAT translation table
   <router> nat clear                Clear all NAT entries (keep NAT enabled)
+
+  visualize [filename]              Export topology as interactive HTML graph (default: topology.html)
 
   help                              Show this message
   exit / quit                       Quit the simulator
@@ -675,6 +682,20 @@ func (c *CLI) cmdShow(args []string) {
 }
 
 // handles save [filename]
+func (c *CLI) cmdVisualize(args []string) {
+	path := "topology.html"
+	if len(args) > 0 {
+		path = args[0]
+	}
+	html := utils.GenerateHTML(c.topology.Nodes(), c.topology.Links())
+	if err := os.WriteFile(path, []byte(html), 0644); err != nil {
+		fmt.Printf("[ERROR] Visualize failed: %v\n", err)
+		return
+	}
+	fmt.Printf("[OK] Topology exported to '%s'.\n", path)
+	exec.Command("xdg-open", path).Start() //nolint
+}
+
 func (c *CLI) cmdSave(args []string) {
 	path := "topology.json"
 	if len(args) > 0 {
