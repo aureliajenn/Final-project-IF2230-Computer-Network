@@ -648,7 +648,6 @@ type Route struct {
 	Interface   int
 	Metric      int
 	Source      string
-	RIPEnabled  bool
 }
 
 type RouterIfaceConfig struct {
@@ -661,6 +660,7 @@ type Router struct {
 	*Node
 	RouterInterfaces map[int]RouterIfaceConfig
 	RoutingTable     []Route
+	RIPEnabled       bool
 	ReceiveHandler   func(*Interface, []byte)
 	ARPCache         map[string]string
 	PacketQueue      map[string][][]byte
