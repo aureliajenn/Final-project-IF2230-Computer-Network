@@ -109,6 +109,15 @@ func HandleRouterReceive(router *core.Router, iface *core.Interface, raw []byte,
 		return err
 	}
 
+	// Pre-routing DNAT: translate dst IP/port for return traffic arriving on the outside interface.
+	// Must happen before RouterOwnsIP so the packet is re-routed to the private host, not handled locally.
+	if router.NATTable != nil {
+		inLogicalIface := routerLogicalInterfaceForFrame(router, iface, frame)
+		if inLogicalIface == router.NATTable.OutsideIfaceID {
+			ApplyDNAT(router.NATTable, packet)
+		}
+	}
+
 	if routerIP, ok := RouterOwnsIP(router, packet.DestIP); ok {
 		return handleRouterLocalPacket(router, packet, routerIP)
 	}

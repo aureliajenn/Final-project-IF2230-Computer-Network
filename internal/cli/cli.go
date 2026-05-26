@@ -6,15 +6,16 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"sort"
 
 	"magi-system/internal/config"
 	"magi-system/internal/core"
 	"magi-system/internal/layer3"
 	"magi-system/internal/layer7"
+	"magi-system/internal/middleboxes"
 )
 
 type CLI struct {
@@ -152,6 +153,9 @@ func (c *CLI) Dispatch(line string) bool {
 				case "acl":
 					c.cmdACL(n, subArgs)
 					return false
+				case "nat":
+					c.cmdNAT(n, subArgs)
+					return false
 				}
 			}
 		}
@@ -204,6 +208,12 @@ Available commands:
   <router> acl remove <id> <seq>
   <router> acl clear <id>
   <router> acl list
+
+  <router> nat enable <public-ip> <inside-iface-id> <outside-iface-id>
+                                    Enable NAT/PAT on a router interface pair
+  <router> nat disable              Disable NAT and remove the translation table
+  <router> nat show                 Print the current NAT translation table
+  <router> nat clear                Clear all NAT entries (keep NAT enabled)
 
   help                              Show this message
   exit / quit                       Quit the simulator
@@ -1577,4 +1587,120 @@ func formatACLID(id int) string {
 		return "-"
 	}
 	return strconv.Itoa(id)
+}
+
+// handles <router> nat <enable|disable|show|clear> [args...]
+func (c *CLI) cmdNAT(node *core.Node, args []string) {
+	router, ok := node.Device.(*core.Router)
+	if !ok {
+		fmt.Printf("[ERROR] Node '%s' is not a Router.\n", node.Name)
+		return
+	}
+	if len(args) < 1 {
+		fmt.Println("[ERROR] Usage: <router> nat <enable|disable|show|clear>")
+		return
+	}
+
+	switch strings.ToLower(args[0]) {
+	case "enable":
+		c.cmdNATEnable(router, args[1:])
+	case "disable":
+		c.cmdNATDisable(router)
+	case "show":
+		c.cmdNATShow(router)
+	case "clear":
+		c.cmdNATClear(router)
+	default:
+		fmt.Printf("[ERROR] Unknown NAT action '%s'. Use: enable, disable, show, clear.\n", args[0])
+	}
+}
+
+func (c *CLI) cmdNATEnable(router *core.Router, args []string) {
+	if len(args) != 3 {
+		fmt.Println("[ERROR] Usage: <router> nat enable <public-ip> <inside-iface-id> <outside-iface-id>")
+		return
+	}
+
+	publicIP := args[0]
+	if net.ParseIP(publicIP).To4() == nil {
+		fmt.Printf("[ERROR] Invalid public IP '%s'; expected IPv4 address.\n", publicIP)
+		return
+	}
+
+	insideID, err := parsePositiveInt(args[1], "inside interface id")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	outsideID, err := parsePositiveInt(args[2], "outside interface id")
+	if err != nil {
+		fmt.Printf("[ERROR] %v\n", err)
+		return
+	}
+	if insideID == outsideID {
+		fmt.Println("[ERROR] inside and outside interface id must be different.")
+		return
+	}
+
+	if _, ok := router.RouterInterfaces[insideID]; !ok {
+		fmt.Printf("[ERROR] Router '%s' has no logical interface %d.\n", router.Name, insideID)
+		return
+	}
+	if _, ok := router.RouterInterfaces[outsideID]; !ok {
+		fmt.Printf("[ERROR] Router '%s' has no logical interface %d.\n", router.Name, outsideID)
+		return
+	}
+
+	router.NATTable = middleboxes.NewNATTable(publicIP, insideID, outsideID)
+	fmt.Printf("[OK] NAT enabled on %s: public=%s inside=if%d outside=if%d\n",
+		router.Name, publicIP, insideID, outsideID)
+}
+
+func (c *CLI) cmdNATDisable(router *core.Router) {
+	if router.NATTable == nil {
+		fmt.Printf("[NAT] NAT is not enabled on %s.\n", router.Name)
+		return
+	}
+	router.NATTable = nil
+	fmt.Printf("[OK] NAT disabled on %s.\n", router.Name)
+}
+
+func (c *CLI) cmdNATShow(router *core.Router) {
+	if router.NATTable == nil {
+		fmt.Printf("[NAT] NAT is not enabled on %s.\n", router.Name)
+		return
+	}
+
+	nt := router.NATTable
+	entries := nt.Entries()
+
+	fmt.Printf("\nNAT Table for %s\n", router.Name)
+	fmt.Printf("  Public IP     : %s\n", nt.PublicIP)
+	fmt.Printf("  Inside  if-id : %d\n", nt.InsideIfaceID)
+	fmt.Printf("  Outside if-id : %d\n", nt.OutsideIfaceID)
+	fmt.Println(strings.Repeat("-", 68))
+	fmt.Printf("%-6s  %-18s %-10s %-18s %-10s\n",
+		"PROTO", "PRIVATE IP", "PRIV PORT", "PUBLIC IP", "PUB PORT")
+
+	if len(entries) == 0 {
+		fmt.Println("(empty)")
+	} else {
+		for _, e := range entries {
+			fmt.Printf("%-6s  %-18s %-10d %-18s %-10d\n",
+				middleboxes.ProtocolName(e.Protocol),
+				e.PrivateIP, e.PrivatePort,
+				e.PublicIP, e.PublicPort)
+		}
+	}
+	fmt.Println(strings.Repeat("-", 68))
+	fmt.Printf("Total entries: %d\n\n", len(entries))
+}
+
+func (c *CLI) cmdNATClear(router *core.Router) {
+	if router.NATTable == nil {
+		fmt.Printf("[NAT] NAT is not enabled on %s.\n", router.Name)
+		return
+	}
+	router.NATTable.Clear()
+	fmt.Printf("[OK] NAT table cleared on %s.\n", router.Name)
 }
