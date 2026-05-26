@@ -1,23 +1,75 @@
 # MAGI System: OSI Layer Network Simulator
 
+## Daftar Isi
+
+1. [Deskripsi Singkat](#deskripsi-singkat)
+2. [Prerequisites & Setup](#prerequisites--setup)
+   * [Prerequisites](#prerequisites)
+   * [Setup](#setup)
+3. [Cara Menjalankan Program](#cara-menjalankan-program)
+   * [Menjalankan Program dengan `make`](#1-menjalankan-program-dengan-make)
+   * [Menjalankan Program tanpa `make`](#2-menjalankan-program-tanpa-make)
+4. [Daftar Periksa Pencapaian (Milestones)](#daftar-periksa-pencapaian-milestones)
+5. [Pembagian Tugas](#pembagian-tugas)
+
 ## Deskripsi Singkat
 
 Magi System: OSI Layer Network Simulator merupakan proyek pengembangan simulator jaringan berdasarkan arsitektur OSI layer yang dibangun tanpa menggunakan library jaringan bawaan. Simulator mmeiliki mekanisme komunikasi jaringan mulai dari Data Link Layer hingga Application Layer, termasuk protokol seperti Ethernet, ARP, IPv4, TCP/UDP, DHCP, DNS, dan HTTP. Simulator dijalankan melalui antarmuka CLI interaktif yang mendukung pembuatan topologi, pengiriman paket, routing, hingga simulasi layanan jaringan secara realistis.
 
 ## Prerequisites & Setup
 
-* **Bahasa Pemrograman:** Go
-* Pilihan bahasa pemrograman memengaruhi *Language Multiplier* pada penilaian akhir.
-* Penggunaan *Large Language Models* (LLM) diizinkan sebagai asisten belajar, namun setiap baris kode wajib dipahami seutuhnya.
-* Gagal menjelaskan alur eksekusi saat demonstrasi akan dianggap sebagai plagiarisme.
-* **DILARANG** menggunakan API jaringan bawaan sistem operasi atau *library* simulasi jaringan pihak ketiga.
+Program ini dibuat menggunakan bahasa pemrograman Go (versi minimal 1.21) tanpa menggunakan *library* eksternal pihak ketiga (hanya menggunakan pustaka standar Go), sehingga tidak memerlukan instalasi *dependencies* tambahan.
+
+### Prerequisites
+
+Pastikan Anda telah menginstal:
+* **Go (Golang)** versi 1.21 atau yang lebih baru
+* **GNU Make**
+
+### Setup
+
+1. Clone repository 
+```bash
+git clone https://github.com/labsister23/tugas-besar-jarkom-gougupackettracer.git
+```
+
+2. Pindah ke folder repository
+```bash
+cd tugas-besar-jarkom-gougupackettracer
+```
 
 ## Cara Menjalankan Program
 
-* [Jelaskan langkah-langkah instalasi *dependencies* jika ada kelompok Anda menggunakan *library* eksternal khusus untuk antarmuka/visualisasi]
-* Simulator diwajibkan menyediakan sebuah `Makefile` atau skrip `run.sh` di *root repository*.
-* Asisten hanya akan mengeksekusi perintah `make run` atau `./run.sh` untuk memulai CLI Simulator.
-* Program tidak boleh berhenti secara otomatis, melainkan harus masuk ke mode *interactive prompt* (contoh: `Magi>`) untuk memuat konfigurasi JSON dan menerima instruksi jaringan.
+### 1. Menjalankan program dengan `make`
+Di dalam repositori ini telah disediakan `Makefile` untuk mempermudah kompilasi dan eksekusi program. Buka terminal pada *root* repositori, lalu jalankan:
+
+```bash
+# Kompilasi dan jalankan program
+make run
+
+# Hanya mengompilasi program (hasil binary diletakkan di ./bin/magi)
+make build
+
+# Menjalankan seluruh unit testing
+make test
+
+# Membersihkan hasil kompilasi
+make clean
+```
+
+### 2. Menjalankan program tanpa `make`
+Jika sistem Anda tidak memiliki utilitas `make`, Anda dapat menjalankan perintah bawaan Go secara langsung:
+
+```bash
+# Menjalankan program langsung
+go run ./cmd/magi
+
+# Atau melakukan kompilasi manual terlebih dahulu
+go build -o bin/magi ./cmd/magi
+./bin/magi
+```
+
+Setelah program berhasil dijalankan, Anda akan masuk ke dalam mode *interactive prompt* simulator (**`Magi>`**). Di sini Anda dapat memuat konfigurasi JSON (seperti `topology.json`) dan mulai memberikan instruksi jaringan.
 
 ## Daftar Periksa Pencapaian (Milestones)
 
